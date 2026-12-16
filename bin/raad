@@ -1,0 +1,229 @@
+#!/usr/bin/env bash
+# ══════════════════════════════════════════════════════════════════════════════
+#  raad — أداة سطر الأوامر لرعد (تُثبَّت في /usr/local/bin/raad)
+#  كل أمر واجهة رفيعة لسكربت موجود في /opt/raad/modules — المنطق هناك لا هنا،
+#  فالواجهة (WHM) وسطر الأوامر يفعلان الشيء نفسه بالطريقة نفسها.
+# ══════════════════════════════════════════════════════════════════════════════
+set -uo pipefail
+
+RAAD_HOME="${RAAD_HOME:-/opt/raad}"
+M="$RAAD_HOME/modules"
+export RAAD_INSTALL_DIR="${RAAD_INSTALL_DIR:-$RAAD_HOME}"
+URL="${RAAD_DOWNLOAD_URL:-https://elmimar.com/downloads/raad}"
+
+die() { echo "raad: $*" >&2; exit 1; }
+need_root() { [[ $EUID -eq 0 || -n "${RAAD_CLI_TEST:-}" ]] || die "يجب التشغيل بصلاحيات root"; }
+php_bin() {
+    local p
+    for p in /usr/local/cpanel/3rdparty/bin/php "$(command -v php 2>/dev/null || true)"; do
+        [[ -n "$p" && -x "$p" ]] && { echo "$p"; return 0; }
+    done
+    die "لم يُعثر على PHP"
+}
+run() { # run <script> <args...> — يُشغَّل عبر bash كي لا يعتمد على بت التنفيذ
+    local s="$M/$1"; shift
+    [[ -f "$s" ]] || die "غير موجود: $s (هل رعد مثبّت؟)"
+    bash "$s" "$@"
+}
+
+# كـ run لكن بلا ضجيج: المخرجات تُعرض عند الفشل فقط، بلا أسطر النسخ الاحتياطية وعلاماتها
+run_quiet() {
+    local log rc=0
+    log=$(mktemp)
+    run "$@" >"$log" 2>&1 || rc=$?
+    if [[ $rc -ne 0 ]]; then
+        grep -v -e '@@RAAD_BACKUP@@' -e 'Backup: ' "$log" >&2 || true
+    fi
+    rm -f "$log"
+    return "$rc"
+}
+
+usage() {
+    cat <<'EOF'
+رعد — أوامر سطر الأوامر
+
+  raad status                          حالة رعد: النمط، Nginx، المنافذ، الكاش، آخر انتقال
+  raad doctor                          فحوص سريعة: nginx -t، المنافذ، التعارضات، طابور المسح
+  raad apply                           إعادة توليد إعداد Nginx من cPanel (nginx -t ثم reload)
+  raad enable                          تفعيل Nginx أمام Apache (نمط nginx_apache)
+  raad disable                         العودة إلى Apache وحده على 80/443
+
+  raad purge all                       مسح كاش Nginx كله
+  raad purge <domain> [/prefix]        مسح كاش دومين (و www.) أو مسار تحته فقط
+  raad purge <url> [<url>...]          مسح روابط بعينها — «https://a.com/blog/*» لكل ما تحت /blog/
+
+  raad cache list                      إعداد الكاش لكل دومين
+  raad cache set <domain> default|off|<seconds>
+                                       ‏off = بلا كاش؛ المدد: 5 30 60 300 600 1800 3600 21600 86400
+
+  raad migrate [engintron|ea-nginx]    عرض خطة الانتقال إلى رعد (لا تغيير)
+  raad migrate [engintron|ea-nginx] --yes
+                                       تنفيذ الانتقال: نسخة احتياطية، تسليم، فحص، تراجع تلقائي
+  raad migrate --restore <backup-dir>  العودة إلى ما كان قبل الانتقال
+
+  raad wp install|remove|status <domain>
+                                       إضافة Raad Cache Helper لموقع ووردبريس (MU-plugin)
+
+  raad update                          تحديث رعد من المصدر الرسمي (مع فحص SHA-256)
+  raad uninstall [--dry-run]           إزالة رعد وإعادة السيرفر كما كان
+  raad version
+EOF
+}
+
+cmd_status() {
+    local pattern ver ports
+    ver=$(cat "$RAAD_HOME/VERSION" 2>/dev/null || echo '?')
+    pattern=$(cat "$RAAD_HOME/data/current_pattern" 2>/dev/null || echo unknown)
+    ports=$(sed -n 's/^apache_port=//p; s/^apache_ssl_port=//p' "${RAAD_CPANEL_CONFIG_PATH:-/var/cpanel/cpanel.config}" 2>/dev/null | tr '\n' ' ')
+    echo "رعد v${ver}"
+    echo "النمط:          ${pattern}"
+    echo "منافذ Apache:   ${ports:-?}"
+    if command -v systemctl >/dev/null 2>&1; then
+        echo "Nginx:          $(systemctl is-active nginx 2>/dev/null || true)"
+    fi
+    local cache="${RAAD_NGINX_CACHE_DIR:-/var/cache/nginx}"
+    if [[ -d "$cache/raad_dynamic" || -d "$cache/raad_static" ]]; then
+        echo "الكاش:          $(du -sh "$cache"/raad_* 2>/dev/null | awk '{printf "%s %s  ", $2, $1}' | sed "s#$cache/##g")"
+    fi
+    local n
+    n=$("$(php_bin)" "$M/cache_manager/cache_hosts.php" list 2>/dev/null | wc -l)
+    echo "إعداد لكل دومين: ${n} دومين"
+    if [[ -f "$RAAD_HOME/data/migration.json" ]]; then
+        echo "آخر انتقال:     $(cat "$RAAD_HOME/data/migration.json")"
+    fi
+    if [[ -f "$RAAD_HOME/data/webserver_state.json" ]]; then
+        echo "آخر مزامنة:     $(cat "$RAAD_HOME/data/webserver_state.json")"
+    fi
+}
+
+cmd_doctor() {
+    local bad=0
+    ok()   { echo "  ✔ $*"; }
+    warn() { echo "  ✖ $*"; bad=1; }
+    echo "فحص رعد:"
+    [[ -f "$RAAD_HOME/VERSION" ]] && ok "مثبّت في ${RAAD_HOME} (v$(cat "$RAAD_HOME/VERSION"))" || warn "رعد غير مثبّت في ${RAAD_HOME}"
+    local pattern
+    pattern=$(cat "$RAAD_HOME/data/current_pattern" 2>/dev/null || echo unknown)
+    echo "  • النمط: ${pattern}"
+    # shellcheck source=/dev/null
+    if source "$M/lib/common.sh" 2>/dev/null; then
+        local who
+        if who=$(raad_proxy_conflict); then ok "لا وكيل آخر على 80/443"; else warn "${who} يدير 80/443 — للانتقال: raad migrate"; fi
+    fi
+    if command -v nginx >/dev/null 2>&1; then
+        if nginx -t >/dev/null 2>&1; then ok "nginx -t سليم"; else warn "nginx -t يفشل: $(nginx -t 2>&1 | tail -1)"; fi
+    elif [[ "$pattern" == nginx_* ]]; then
+        warn "النمط ${pattern} لكن nginx غير مثبّت"
+    fi
+    if [[ -d /var/spool/raad-purge ]]; then
+        local q
+        q=$(find /var/spool/raad-purge -maxdepth 1 -name '*.json' 2>/dev/null | wc -l)
+        [[ "$q" -lt 50 ]] && ok "طابور مسح ووردبريس: ${q} طلب" || warn "طابور المسح فيه ${q} طلبًا — هل raad-purge.path يعمل؟"
+    fi
+    if command -v systemctl >/dev/null 2>&1 && [[ -f /etc/systemd/system/raad-purge.path ]]; then
+        systemctl is-active --quiet raad-purge.path && ok "raad-purge.path يعمل" || warn "raad-purge.path متوقف (المسح يعمل كل دقيقة عبر cron فقط)"
+    fi
+    return $bad
+}
+
+cmd_purge() {
+    need_root
+    [[ $# -ge 1 ]] || die "الاستخدام: raad purge all | <domain> [/prefix] | <url>..."
+    if [[ "$1" == all ]]; then
+        run webserver_composer/nginx_sync.sh purge
+    elif [[ "$1" == *://* ]]; then
+        run cache_manager/cache_purge.sh url "$@"
+    else
+        run cache_manager/cache_purge.sh domain "$@"
+    fi
+}
+
+cmd_cache() {
+    local sub="${1:-list}"
+    case "$sub" in
+        list)
+            local out
+            out=$("$(php_bin)" "$M/cache_manager/cache_hosts.php" list) || exit 1
+            if [[ -z "$out" ]]; then echo "كل الدومينات تتبع إعداد السيرفر العام"; else
+                awk -F'\t' '{ if ($2 == "off") print $1 "\tبلا كاش"; else print $1 "\t" $3 " ثانية" }' <<< "$out"
+            fi
+            ;;
+        set)
+            need_root
+            [[ $# -eq 3 ]] || die "الاستخدام: raad cache set <domain> default|off|<seconds>"
+            local f="$RAAD_HOME/config/cache_hosts.json" prev=""
+            if [[ -f "$f" ]]; then prev=$(mktemp); cp -a "$f" "$prev"; fi
+            "$(php_bin)" "$M/cache_manager/cache_hosts.php" set "$2" "$3" || { rm -f "$prev"; exit 1; }
+            local pattern
+            pattern=$(cat "$RAAD_HOME/data/current_pattern" 2>/dev/null || true)
+            if [[ "$pattern" != nginx_apache ]]; then
+                echo "حُفظ. يسري عند تفعيل نمط Nginx + Apache (raad enable)."
+                rm -f "$prev"; return 0
+            fi
+            if run_quiet webserver_composer/nginx_sync.sh apply; then
+                echo "✔ ${2}: $3 — طُبّق على Nginx"
+                rm -f "$prev"
+            else
+                # التطبيق فشل (nginx -t): الملف كما كان والإعداد السابق ما زال يعمل
+                if [[ -n "$prev" ]]; then mv -f "$prev" "$f"; else rm -f "$f"; fi
+                die "فشل التطبيق — أُعيد الإعداد السابق"
+            fi
+            ;;
+        *) die "الاستخدام: raad cache list | set <domain> default|off|<seconds>" ;;
+    esac
+}
+
+cmd_migrate() {
+    need_root
+    local src="" yes="" restore=""
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --yes|-y) yes=1 ;;
+            --dry-run) yes="" ;;
+            --restore) restore="${2:-}"; shift ;;
+            engintron|ea-nginx|auto) src="$1" ;;
+            detect) run migrate/migrate.sh detect; return ;;
+            *) die "خيار غير معروف: $1" ;;
+        esac
+        shift
+    done
+    if [[ -n "$restore" ]]; then
+        run migrate/migrate.sh restore "$restore"
+    elif [[ -n "$yes" ]]; then
+        run migrate/migrate.sh run "${src:-auto}" --yes
+    else
+        run migrate/migrate.sh plan "${src:-auto}"
+        echo
+        echo "للتنفيذ: raad migrate ${src:+$src }--yes"
+    fi
+}
+
+cmd_update() {
+    need_root
+    command -v curl >/dev/null 2>&1 || die "curl غير مثبّت"
+    local tmp
+    tmp=$(mktemp)
+    curl -fsSL --retry 3 -o "$tmp" "${URL}/raad.sh" || { rm -f "$tmp"; die "تعذّر تنزيل ${URL}/raad.sh"; }
+    bash "$tmp" "$@"; local rc=$?
+    rm -f "$tmp"
+    return $rc
+}
+
+CMD="${1:-help}"
+shift || true
+case "$CMD" in
+    status)    cmd_status ;;
+    doctor)    cmd_doctor ;;
+    apply)     need_root; run webserver_composer/nginx_sync.sh apply ;;
+    enable)    need_root; run webserver_composer/apply_pattern_nginx_apache.sh ;;
+    disable)   need_root; run webserver_composer/apply_pattern_apache_only.sh ;;
+    purge)     cmd_purge "$@" ;;
+    cache)     cmd_cache "$@" ;;
+    migrate)   cmd_migrate "$@" ;;
+    wp)        need_root; [[ $# -eq 2 ]] || die "الاستخدام: raad wp install|remove|status <domain>"; run cache_manager/wp_helper.sh "$@" ;;
+    update)    cmd_update "$@" ;;
+    uninstall) need_root; [[ -f "$RAAD_HOME/uninstall.sh" ]] || die "uninstall.sh غير موجود"; bash "$RAAD_HOME/uninstall.sh" "$@" ;;
+    version|--version|-v) cat "$RAAD_HOME/VERSION" 2>/dev/null || echo unknown ;;
+    help|--help|-h) usage ;;
+    *) usage >&2; exit 1 ;;
+esac

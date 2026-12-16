@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="description" content="Raad — نظام إدارة سيرفر WHM متكامل">
+    <title>Raad</title>
+
+    <!-- Cairo font — محلياً -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@300;400;600;700;900&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+
+    <!-- Chart.js -->
+    <!-- SRI: الملف الثابت dist/chart.umd.js (مُصغَّر أصلاً في 4.4.0) — مطابق لحزمة npm chart.js-4.4.0.tgz -->
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.js"
+            integrity="sha384-FcQlsUOd0TJjROrBxhJdUhXTUgNJQxTMcxZe6nHbaEfFL1zjQ+bq/uRoBQxb0KMo"
+            crossorigin="anonymous"></script>
+
+    <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+
+<!-- ══ Sidebar ══════════════════════════════════════════════════════════════ -->
+<aside class="sidebar" id="sidebar">
+    <div class="sidebar-header">
+        <div class="logo">
+            <div class="logo-icon">⚡</div>
+            <div class="logo-text">
+                <span class="logo-name">Raad</span>
+                <span class="logo-version" id="app-version">v1.0.0</span>
+            </div>
+        </div>
+    </div>
+
+    <nav class="sidebar-nav">
+        <a href="#" class="nav-item active" data-view="status">
+            <span class="nav-icon">🖥️</span>
+            <span class="nav-label">الحالة</span>
+        </a>
+        <a href="#" class="nav-item" data-view="optimize">
+            <span class="nav-icon">⚡</span>
+            <span class="nav-label">حسّن كل شيء</span>
+        </a>
+        <a href="#" class="nav-item" data-view="webserver">
+            <span class="nav-icon">🌐</span>
+            <span class="nav-label">الويب سيرفر</span>
+        </a>
+        <a href="#" class="nav-item" data-view="cache">
+            <span class="nav-icon">⚡</span>
+            <span class="nav-label">الكاش</span>
+        </a>
+        <a href="#" class="nav-item" data-view="php">
+            <span class="nav-icon">🐘</span>
+            <span class="nav-label">PHP</span>
+        </a>
+        <a href="#" class="nav-item" data-view="db">
+            <span class="nav-icon">🗄️</span>
+            <span class="nav-label">قواعد البيانات</span>
+        </a>
+        <a href="#" class="nav-item" data-view="security">
+            <span class="nav-icon">🛡️</span>
+            <span class="nav-label">الحماية</span>
+        </a>
+        <a href="#" class="nav-item" data-view="bot-protection">
+            <span class="nav-icon">🚫</span>
+            <span class="nav-label">حماية البوتات</span>
+        </a>
+        <a href="#" class="nav-item" data-view="dashboard">
+            <span class="nav-icon">📊</span>
+            <span class="nav-label">الأداء</span>
+        </a>
+        <a href="#" class="nav-item" data-view="monitor">
+            <span class="nav-icon">📈</span>
+            <span class="nav-label">المراقبة</span>
+        </a>
+        <a href="#" class="nav-item" data-view="tuning">
+            <span class="nav-icon">🤖</span>
+            <span class="nav-label">الضبط الذكي</span>
+        </a>
+        <a href="#" class="nav-item" data-view="maint">
+            <span class="nav-icon">🧰</span>
+            <span class="nav-label">الصيانة</span>
+        </a>
+        <a href="#" class="nav-item" data-view="software">
+            <span class="nav-icon">📦</span>
+            <span class="nav-label">البرامج</span>
+        </a>
+    </nav>
+
+    <div class="sidebar-footer">
+        <div class="server-info" id="server-quick-info">
+            <div class="info-row">
+                <span class="info-label">الحالة</span>
+                <span class="status-badge status-ok" id="global-status">جاهز</span>
+            </div>
+        </div>
+    </div>
+</aside>
+
+<!-- ══ Main Content ══════════════════════════════════════════════════════════ -->
+<main class="main-content" id="main-content">
+
+    <!-- Top Bar -->
+    <header class="topbar">
+        <div class="topbar-left">
+            <button class="sidebar-toggle" id="sidebar-toggle" aria-label="تبديل القائمة">☰</button>
+            <h1 class="page-title" id="page-title">الحالة</h1>
+        </div>
+        <div class="topbar-right">
+            <div class="live-indicator" id="live-indicator">
+                <span class="live-dot"></span>
+                <span>مباشر</span>
+            </div>
+            <div class="server-time" id="server-time"></div>
+        </div>
+    </header>
+
+    <!-- Toast Notifications -->
+    <div class="toast-container" id="toast-container"></div>
+
+    <!-- Views Container -->
+    <div class="views-wrapper" id="views-wrapper">
+
+        <!-- View: Status (الافتراضي) -->
+        <div class="view active" id="view-status" data-view="status"></div>
+
+        <!-- View: Web Server -->
+        <div class="view" id="view-webserver" data-view="webserver"></div>
+
+        <!-- View: Cache -->
+        <div class="view" id="view-cache" data-view="cache"></div>
+
+        <!-- View: PHP -->
+        <div class="view" id="view-php" data-view="php"></div>
+
+        <!-- View: Databases -->
+        <div class="view" id="view-db" data-view="db"></div>
+
+        <!-- View: Security -->
+        <div class="view" id="view-security" data-view="security"></div>
+
+        <!-- View: Bot Protection -->
+        <div class="view" id="view-bot-protection" data-view="bot-protection"></div>
+
+        <!-- View: Performance (الأداء) -->
+        <div class="view" id="view-dashboard" data-view="dashboard"></div>
+
+        <!-- View: Monitor -->
+        <div class="view" id="view-monitor" data-view="monitor"></div>
+
+        <!-- View: Tuning -->
+        <div class="view" id="view-tuning" data-view="tuning"></div>
+
+        <!-- View: Software -->
+        <!-- View: Optimize (one-click wizard) -->
+        <div class="view" id="view-optimize" data-view="optimize"></div>
+
+        <!-- View: Maintenance -->
+        <div class="view" id="view-maint" data-view="maint"></div>
+
+        <div class="view" id="view-software" data-view="software"></div>
+    </div>
+</main>
+
+<!-- Loading overlay -->
+<div class="loading-overlay" id="loading-overlay">
+    <div class="loading-spinner"></div>
+    <p>جارٍ التحميل...</p>
+</div>
+
+<!-- Confirm Dialog -->
+<div class="modal-overlay" id="confirm-overlay" style="display:none">
+    <div class="modal-box" id="confirm-box">
+        <h3 class="modal-title" id="confirm-title">تأكيد العملية</h3>
+        <p class="modal-body" id="confirm-body"></p>
+        <div class="modal-actions">
+            <button class="btn btn-ghost" id="confirm-cancel">إلغاء</button>
+            <button class="btn btn-danger" id="confirm-ok">تأكيد</button>
+        </div>
+    </div>
+</div>
+
+<script type="module" src="js/app.js"></script>
+</body>
+</html>

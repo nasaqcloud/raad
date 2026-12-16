@@ -1,0 +1,12 @@
+node_modules/
+vendor/
+.env
+*.log
+*.zip
+storage/cache/
+storage/logs/
+.DS_Store
+Thumbs.db
+__pycache__/
+*.pyc
+dist/

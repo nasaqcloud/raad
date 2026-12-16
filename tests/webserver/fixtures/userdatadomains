@@ -1,0 +1,10 @@
+alpha.test: alpha==alpha==main==alpha.test==/home/alpha/public_html==10.77.0.10
+www.alpha.test: alpha==alpha==parked==alpha.test==/home/alpha/public_html==10.77.0.10
+mail.alpha.test: alpha==alpha==parked==alpha.test==/home/alpha/public_html==10.77.0.10
+parked-alias.test: alpha==alpha==parked==alpha.test==/home/alpha/public_html==10.77.0.10
+beta.test: beta==beta==main==beta.test==/home/beta/public_html==10.77.1.10
+www.beta.test: beta==beta==parked==beta.test==/home/beta/public_html==10.77.1.10
+nossl.test: nossl==nossl==main==nossl.test==/home/nossl/public_html==10.77.0.10
+www.nossl.test: nossl==nossl==parked==nossl.test==/home/nossl/public_html==10.77.0.10
+server.test: root==root==main==server.test==/home/default/public_html==10.77.0.10
+shared-cert.test: root==root==main==server.test==/home/default/public_html==10.77.0.10

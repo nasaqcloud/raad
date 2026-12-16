@@ -1,0 +1,16 @@
+{
+    "name": "raad/backend",
+    "description": "Raad — WHM Plugin Backend API",
+    "type": "project",
+    "autoload": {
+        "psr-4": {
+            "Raad\\": "src/"
+        }
+    },
+    "require": {
+        "php": ">=8.3"
+    },
+    "config": {
+        "sort-packages": true
+    }
+}

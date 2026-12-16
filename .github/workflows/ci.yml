@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main, cpanel-alma10-live-jobs]
+
+permissions:
+  contents: read
+
+jobs:
+  static:
+    name: Static checks
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: pdo_sqlite, sqlite3, mbstring
+          tools: composer
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Tool versions
+        run: |
+          shellcheck --version | head -2
+          php -v | head -1
+          python3 --version
+          node --version
+
+      - name: Static test suite (bash, php, js, python, shellcheck, generators, uninstall)
+        run: LC_ALL=C.UTF-8 bash tests/test_modules.sh
+
+      - name: Translations complete
+        run: python3 tools/i18n.py check
+
+      - name: WHM page in sync with frontend modules
+        run: |
+          python3 tools/sync_whm.py
+          git diff --exit-code -- whm-plugin/index.php
+
+      - name: PHPUnit
+        run: |
+          mkdir -p "$RUNNER_TEMP/phpunit"
+          composer --working-dir="$RUNNER_TEMP/phpunit" require --dev --no-interaction --quiet phpunit/phpunit:^11
+          cd dashboard/backend
+          php "$RUNNER_TEMP/phpunit/vendor/bin/phpunit" --bootstrap tests/bootstrap.php tests
+
+      - name: Release package builds
+        run: bash package.sh

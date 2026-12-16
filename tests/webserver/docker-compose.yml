@@ -1,0 +1,82 @@
+# ══════════════════════════════════════════════════════════════════════════════
+#  tests/webserver/docker-compose.yml — سيرفر بشكل cPanel لاختبار طبقة Nginx
+#
+#  apache: صورة httpd الرسمية بإعداد بشكل cPanel — vhosts على 8080/8443،
+#          DocumentRoot لكل حساب تحت /home/<user>/public_html، وسجل CustomLog
+#          يعدّ الاختبار أسطره ليثبت هل وصل الطلب إلى Apache أصلاً.
+#          له عنوانان: 10.77.0.10 (IP مشترك) و10.77.1.10 (IP خاص لحساب beta)
+#          — لإثبات أن التوجيه يتبع IP الحساب من httpd.conf لا DNS.
+#
+#  nginx:  صورة nginx الرسمية + php-cli (انظر Dockerfile). لا شيء يُحذف داخل
+#          أي مسار مضموم: المستودع والـ fixtures مضمومة للقراءة فقط (:ro).
+#
+#  المتغيّرات RAAD_REPO / RAAD_TEST_FIXTURES / RAAD_TEST_WORK يضبطها run.sh.
+# ══════════════════════════════════════════════════════════════════════════════
+name: raad-webserver-test
+
+services:
+  apache:
+    image: httpd:2.4
+    container_name: raad-test-apache
+    hostname: apache
+    volumes:
+      - ${RAAD_TEST_FIXTURES}/httpd.conf:/usr/local/apache2/conf/httpd.conf:ro
+      - ${RAAD_TEST_FIXTURES}/home:/home:ro
+      - ${RAAD_TEST_FIXTURES}/nomap:/var/www/nomap:ro
+      - ${RAAD_TEST_WORK}/certs:/var/cpanel/ssl/apache_tls:ro
+    networks:
+      shared:
+        ipv4_address: 10.77.0.10
+      dedicated:
+        ipv4_address: 10.77.1.10
+
+  nginx:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: raad-test-nginx:latest
+    container_name: raad-test-nginx
+    hostname: nginx
+    depends_on:
+      - apache
+    volumes:
+      # المستودع للقراءة فقط — الاختبار ينسخه إلى /opt/raad داخل الحاوية
+      - ${RAAD_REPO}:/opt/raad-src:ro
+      - ${RAAD_TEST_FIXTURES}:/raad-fixtures:ro
+      # نفس شجرة /home التي يراها Apache: أنماط serve/strict تقرأ منها
+      - ${RAAD_TEST_FIXTURES}/home:/home:ro
+      - ${RAAD_TEST_WORK}/certs:/var/cpanel/ssl/apache_tls:ro
+    networks:
+      shared:
+        ipv4_address: 10.77.0.20
+      dedicated:
+        ipv4_address: 10.77.1.20
+
+  # عميل HTTP منفصل: الطلبات تأتي من عنوان ثالث (لا من داخل nginx نفسه)
+  # كي يكون remote_addr حقيقياً في اختبارات real_ip والكاش.
+  client:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: raad-test-nginx:latest
+    container_name: raad-test-client
+    hostname: client
+    depends_on:
+      - nginx
+    networks:
+      shared:
+        ipv4_address: 10.77.0.30
+      dedicated:
+        ipv4_address: 10.77.1.30
+
+networks:
+  shared:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 10.77.0.0/24
+  dedicated:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 10.77.1.0/24

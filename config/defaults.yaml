@@ -1,0 +1,58 @@
+raad:
+  version: "1.0.0"
+  install_path: /opt/raad
+  data_path: /opt/raad/data
+  snapshots_path: /opt/raad/snapshots
+  modules_path: /opt/raad/modules
+  templates_path: /opt/raad/templates
+
+  cache:
+    default_level: medium
+    levels: [off, light, medium, high, maxturbo]
+    fastcgi_cache_path: /var/cache/nginx/raad
+    # AUDIT §5.1: Brotli + APCu + stale-while-revalidate + cache warming
+    brotli_enabled: false
+    apcu_enabled: false
+    stale_while_revalidate_enabled: true
+    cache_warm_on_flush: false
+    cache_warm_urls_per_domain: 20
+    cache_warm_concurrency: 10
+
+  webserver:
+    default_pattern: nginx_apache
+    available_patterns:
+      - apache_only
+      - nginx_only
+      - nginx_apache
+      - nginx_litespeed
+      - full_hybrid
+      - adaptive_mesh
+    # AUDIT §5.2: HTTP/3 خيار متقدم فوق أي نمط حالي — ليس نمطاً مستقلاً
+    http3_enabled: false
+
+  php:
+    default_profile: medium
+    versions: ["8.3", "8.4"]
+    ea4_prefix: /opt/cpanel
+    fpm_status_path: /fpm-status
+
+  security:
+    default_disable_functions: wp-safe
+    modsecurity_mode: learning
+    fail2ban_enabled: true
+    security_headers_enabled: true
+
+  monitoring:
+    collect_interval_seconds: 60
+    learning_window_hours: 48
+    metric_retention_days: 30
+    alert_channels: []
+    telegram_bot_token: ""
+    telegram_chat_id: ""
+    email_alerts: ""
+
+  elastic_fpm:
+    enabled: false
+    poll_interval_seconds: 30
+    cooldown_minutes: 5
+    max_ram_percent: 70
