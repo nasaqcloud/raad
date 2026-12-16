@@ -1569,8 +1569,8 @@ check "index.php: dir/lang على #raad-root، زر اللغة، وحقن الق
     'grep -q "id=\"raad-root\" dir=" whm-plugin/index.php && grep -q "raad-lang-btn" whm-plugin/index.php && grep -q "window.RAAD_I18N" whm-plugin/index.php'
 check "لا متغير محلي باسم t يحجب دالة الترجمة t() (const/let t = …)" \
     '! grep -nE "\\b(const|let|var)\\s+t\\s*=" dashboard/frontend/js/*.js dashboard/frontend/js/views/*.js whm-plugin/index.php | grep -v "const t = (s" | grep -q .'
-check "تغيير اللغة يحذف الكاش الذي يحمل نصوص اللغة السابقة (php/db/security)" \
-    'grep -q "LANG_BOUND_CACHES = \[.php_diag.json., .db_diag.json., .security_scan.json.\]" dashboard/backend/src/Services/Lang.php && grep -q "foreach (self::LANG_BOUND_CACHES" dashboard/backend/src/Services/Lang.php'
+check "تغيير اللغة يحذف الكاش الذي يحمل نصوص اللغة السابقة (php/db/security/cloaking)" \
+    'grep -q "LANG_BOUND_CACHES = \[.php_diag.json., .db_diag.json., .security_scan.json., .cloaking_scan.json.\]" dashboard/backend/src/Services/Lang.php && grep -q "foreach (self::LANG_BOUND_CACHES" dashboard/backend/src/Services/Lang.php'
 check "API: GET/POST /api/ui/lang" \
     'grep -q "/api/ui/lang" dashboard/backend/src/Router.php'
 check "التثبيت ينسخ lang/ والحزمة تشمله" \
@@ -2092,6 +2092,14 @@ while IFS= read -r line; do
         *)        [[ -n "$line" ]] && fail "تدقيق: مخرج غير متوقع: ${line}" ;;
     esac
 done < <(php tests/php/audit_fixes_test.php 2>&1)
+
+while IFS= read -r line; do
+    case "$line" in
+        "PASS "*) pass "ترجمة الخلفية: ${line#PASS }" ;;
+        "FAIL "*) fail "ترجمة الخلفية: ${line#FAIL }" ;;
+        *)        [[ -n "$line" ]] && fail "ترجمة الخلفية: مخرج غير متوقع: ${line}" ;;
+    esac
+done < <(php tests/php/i18n_backend_test.php 2>&1)
 
 # P0.1 لا عنوان سيرفر خاص ولا مسار رفع في المستودع العام
 check "package.sh: لا عنوان IPv4 ولا مسار رفع افتراضي" \

@@ -35,6 +35,9 @@ PHP_SOURCES = ['whm-plugin/index.php', 'dashboard/backend/src', 'modules/webserv
 # ملفات لا يُلفّ مصدرها: مخرجاتها تُترجم عند العرض بـ Lang::tr() — قوالبها مفاتيح فقط
 PHP_DISPLAY_TRANSLATED = ['modules/webserver_composer/nginx_sync.php']
 PHP_EXCLUDE = ['dashboard/backend/src/Services/Lang.php']
+# توصيات المحرك (Python): حقلا title/reason نصوص عرض تُترجم عند الإرسال (Lang::trDeep)
+PY_DISPLAY_TRANSLATED = ['engine/tuning_recommender.py', 'engine/learning_loop.py']
+PY_DISPLAY_FIELD = re.compile(r'"(title|reason)":\s*(f?)"([^"\n]*)"')
 
 # كلمات تسبق «/» فتجعله بداية regex لا قسمة
 REGEX_PREV_WORDS = {'return', 'typeof', 'case', 'do', 'else', 'in', 'of', 'new', 'delete', 'void', 'throw'}
@@ -454,6 +457,17 @@ def collect_keys() -> dict[str, str]:
                 keys.setdefault(js_unescape(m.group(1)[1:-1]), f'{os.path.relpath(f, REPO)}:{src.count(chr(10), 0, m.start()) + 1}')
     for k, where in php_scan()['keys'].items():
         keys.setdefault(k, where)
+    # توصيات engine/ (Python): title/reason تصل الواجهة عربية وتُترجم عند العرض بـ Lang::tr()
+    # في Router::sendResponse — قيم f-string تصير {0} {1}… كي تطابقها قوالب tr()
+    for rel in PY_DISPLAY_TRANSLATED:
+        src = open(os.path.join(REPO, rel), encoding='utf-8').read()
+        for m in PY_DISPLAY_FIELD.finditer(src):
+            n = iter(range(100))
+            text = m.group(3)
+            if m.group(2):
+                text = re.sub(r'\{[^{}]+\}', lambda _m: '{' + str(next(n)) + '}', text)
+            if has_ar(text):
+                keys.setdefault(text, f'{rel}:{src.count(chr(10), 0, m.start()) + 1}')
     # schema: label/help/options تُترجم في الواجهة عبر t(def.label) — مفاتيح بلا استدعاء حرفي
     schema = json.load(open(os.path.join(REPO, 'config/webserver.schema.json'), encoding='utf-8'))
     for g in schema.get('groups', []):

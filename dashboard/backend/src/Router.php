@@ -389,6 +389,14 @@ class Router
         http_response_code($httpCode);
         header('Content-Type: application/json');
 
+        // نصوص عربية وُلِّدت خارج هذا الطلب (توصيات engine/ بـ Python، نتيجة فحص مخزَّنة
+        // بالعربية، مخرجات المولّد) تُترجم هنا مرة واحدة للغة الواجهة. tr() لا يمس نصاً
+        // بلا حروف عربية، ولا يعمل أصلاً في الوضع العربي.
+        if (\Raad\Services\Lang::current() !== \Raad\Services\Lang::DEFAULT) {
+            $data  = \Raad\Services\Lang::trDeep($data);
+            $error = $error === null ? null : \Raad\Services\Lang::tr($error);
+        }
+
         echo json_encode([
             'success'   => $success,
             'data'      => $data,

@@ -30,7 +30,7 @@ final class Lang
     }
 
     /** ملفات كاش في data/ تحوي نصوص واجهة مُترجمة وقت التوليد */
-    public const LANG_BOUND_CACHES = ['php_diag.json', 'db_diag.json', 'security_scan.json'];
+    public const LANG_BOUND_CACHES = ['php_diag.json', 'db_diag.json', 'security_scan.json', 'cloaking_scan.json'];
 
     private static function uiFile(): string
     {
