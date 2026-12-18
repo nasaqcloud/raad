@@ -2,6 +2,12 @@
 
 الصيغة مبنية على [Keep a Changelog](https://keepachangelog.com/)، والإصدارات تتبع [Semantic Versioning](https://semver.org/).
 
+## [3.0.2] — 2026-12-18
+### تغيّر · Changed
+- الاسم الجديد: **نسق Nasaq** بدل المعمار El Mimar، والدومين `nasaqcloud.com` بدل `elmimar.com`: أمر التثبيت، وفحص
+  التحديثات، وروابط اللوحة، وترويسة `X-Server-Powered-By`، وإضافة «كاش نسق» (كانت El Mimar Cache).
+- الدومين القديم يقدّم الملفات نفسها، والسيرفرات المثبَّتة تنتقل للجديد عند أول تحديث (`config/plugin.conf`).
+
 ## [3.0.1] — 2026-12-16
 
 ### أُصلح

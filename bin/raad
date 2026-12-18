@@ -9,7 +9,7 @@ set -uo pipefail
 RAAD_HOME="${RAAD_HOME:-/opt/raad}"
 M="$RAAD_HOME/modules"
 export RAAD_INSTALL_DIR="${RAAD_INSTALL_DIR:-$RAAD_HOME}"
-URL="${RAAD_DOWNLOAD_URL:-https://elmimar.com/downloads/raad}"
+URL="${RAAD_DOWNLOAD_URL:-https://nasaqcloud.com/downloads/raad}"
 
 die() { echo "raad: $*" >&2; exit 1; }
 need_root() { [[ $EUID -eq 0 || -n "${RAAD_CLI_TEST:-}" ]] || die "يجب التشغيل بصلاحيات root"; }

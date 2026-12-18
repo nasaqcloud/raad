@@ -209,7 +209,7 @@ YAML
     CHANGED=1
     log_info "برق: وُلِّد السرّ المشترك في $BARQ_YAML"
     # لا يُطبع التوكن: log_info يكتب في raad.log وفي سجل المهمة المعروض في WHM
-    log_info "برق: وُلِّد توكن الإدارة في $BARQ_YAML (لإضافة El Mimar Cache اقرأه بـ: grep admin_token $BARQ_YAML)"
+    log_info "برق: وُلِّد توكن الإدارة في $BARQ_YAML (لإضافة كاش نسق اقرأه بـ: grep admin_token $BARQ_YAML)"
 else
     if grep -qE '^\s*serve_origin_secret:\s*"?[A-Za-z0-9_-]{32,128}"?\s*$' "$BARQ_YAML"; then
         log_info "برق: السرّ المشترك موجود — لم يُمَس"
@@ -242,7 +242,7 @@ else
             sed -i "s|^\( *\)admin_listen:.*|&\n\1admin_token: \"$ADMIN_TOKEN\"|" "$BARQ_YAML"
         fi
         CHANGED=1
-        log_info "برق: وُلِّد توكن الإدارة في $BARQ_YAML (لإضافة El Mimar Cache اقرأه بـ: grep admin_token $BARQ_YAML)"
+        log_info "برق: وُلِّد توكن الإدارة في $BARQ_YAML (لإضافة كاش نسق اقرأه بـ: grep admin_token $BARQ_YAML)"
     fi
 
     # إصلاح هروب Regex غير الصالح داخل علامات التنصيص المزدوجة في barq.yaml (عيب <=v2.9.0: \. أو \?)

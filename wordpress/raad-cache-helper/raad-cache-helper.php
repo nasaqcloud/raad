@@ -1,13 +1,13 @@
 <?php
 /**
  * Plugin Name:       Raad Cache Helper
- * Plugin URI:        https://elmimar.com/raad/
+ * Plugin URI:        https://nasaqcloud.com/raad/
  * Description:       Purges the Raad (Nginx) page cache the moment a post, page, product, stock level or comment changes. Works as a normal plugin or as a single-file MU-plugin. No settings.
  * Version:           1.0.0
  * Requires at least: 5.6
  * Requires PHP:      7.4
- * Author:            El Mimar
- * Author URI:        https://elmimar.com
+ * Author:            Nasaq
+ * Author URI:        https://nasaqcloud.com
  * License:           MIT
  * Text Domain:       raad-cache-helper
  *

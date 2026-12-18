@@ -533,8 +533,8 @@ check "nginx_sync.php: proxy_ssl_server_name on + proxy_ssl_name \$host (SNI)" \
     'grep -qE "proxy_ssl_server_name +on;" "$NS" && nsF "$L_SSL_NAME"'
 check "nginx_sync.php: X-Raad-Cache من \$upstream_cache_status" \
     'nsF "$L_CACHE_HDR"'
-check "nginx_sync.php: X-Server-Powered-By: Raad (elmimar.com)" \
-    'grep -qF "add_header X-Server-Powered-By" "$NS" && grep -qF "Raad (elmimar.com)" "$NS"'
+check "nginx_sync.php: X-Server-Powered-By: Raad (nasaqcloud.com)" \
+    'grep -qF "add_header X-Server-Powered-By" "$NS" && grep -qF "Raad (nasaqcloud.com)" "$NS"'
 check "nginx_sync.php: /.well-known دائمًا إلى Apache (AutoSSL)" \
     'grep -q "location \^~ /.well-known/" "$NS"'
 check "nginx_sync.php: force_https يستثني /.well-known" \
@@ -1367,8 +1367,8 @@ check "تبويب الكاش يحمل بطاقة برق" 'grep -q "barq-card" "$
 check "مفتاح لكل دومين بتأكيد صريح" 'grep -q "barqConfirmText" "$BARQJS"'
 check "التأكيد يقول إن برق جديد وغير مُجرَّب تحت حمل" \
     'grep -q "غير مُجرَّب تحت حمل" "$BARQJS"'
-check "ويقول إن الإبطال بالوسوم يحتاج إضافة El Mimar Cache غير المثبَّتة" \
-    'grep -q "El Mimar Cache" "$BARQJS" && grep -q "غير مثبَّتة" "$BARQJS"'
+check "ويقول إن الإبطال بالوسوم يحتاج إضافة كاش نسق غير المثبَّتة" \
+    'grep -q "كاش نسق" "$BARQJS" && grep -q "غير مثبَّتة" "$BARQJS"'
 check "ويقول كيف يُلغى التفعيل" 'grep -q "للإلغاء" "$BARQJS"'
 check "ويفرّق «مُفعَّل» عن «سارٍ»" 'grep -q "مُفعَّل وغير سارٍ" "$BARQJS"'
 check "ويقول إن برق لا يشترط ووردبريس" 'grep -q "لا يشترط ووردبريس" "$BARQJS"'
@@ -1732,19 +1732,19 @@ check "API الجديدة في Router وapi.js وindex.php" \
 mkdir -p "$CP_T/inst/data" "$CP_T/inst/config" && echo "2.9.0" > "$CP_T/inst/VERSION"
 uc_php() { php -r 'require "dashboard/backend/src/Services/Lang.php"; require "dashboard/backend/src/Services/Paths.php"; require "dashboard/backend/src/Services/UpdateCheck.php"; use Raad\Services\UpdateCheck; '"$1" -- "$CP_T/inst"; }
 check "UpdateCheck: إصدار أحدث ⇒ update_available وأمر التحديث من الرابط الافتراضي" \
-    '[[ "$(uc_php "\$u = new UpdateCheck(\$argv[1], fn(\$x) => \"3.0.0\n\"); \$r = \$u->get(true); echo \$r[\"update_available\"] ? 1 : 0, \"|\", \$r[\"command\"];")" == "1|curl -sSL https://elmimar.com/downloads/raad/raad.sh | bash" ]]'
+    '[[ "$(uc_php "\$u = new UpdateCheck(\$argv[1], fn(\$x) => \"3.0.0\n\"); \$r = \$u->get(true); echo \$r[\"update_available\"] ? 1 : 0, \"|\", \$r[\"command\"];")" == "1|curl -sSL https://nasaqcloud.com/downloads/raad/raad.sh | bash" ]]'
 check "UpdateCheck: النتيجة تُحفظ 12 ساعة (لا جلب ثانٍ) وملفها 0600" \
     '[[ "$(uc_php "\$u = new UpdateCheck(\$argv[1], function(\$x) { echo \"FETCH\"; return \"9.9.9\"; }); echo \$u->get()[\"latest\"];")" == "3.0.0" && "$(stat -c %a "$CP_T/inst/data/update_check.json")" == 600 ]]'
 check "UpdateCheck: فشل الشبكة أو نص غير إصدار ⇒ error بلا استثناء ولا update_available" \
     '[[ "$(uc_php "\$u = new UpdateCheck(\$argv[1], fn(\$x) => \"<html>\"); \$r = \$u->get(true); echo \$r[\"update_available\"] ? 1 : 0, \$r[\"error\"] ? \"E\" : \"-\";")" == "0E" ]]'
 check "UpdateCheck: رابط غير https في plugin.conf يُتجاهل (الأمر يُنسخ إلى الطرفية)" \
-    'printf "[update]\nurl=http://evil.example/x;rm -rf /\n" > "$CP_T/inst/config/plugin.conf" && [[ "$(uc_php "\$u = new UpdateCheck(\$argv[1], fn(\$x) => \"3.0.0\"); echo \$u->get(true)[\"command\"];")" == "curl -sSL https://elmimar.com/downloads/raad/raad.sh | bash" ]]'
+    'printf "[update]\nurl=http://evil.example/x;rm -rf /\n" > "$CP_T/inst/config/plugin.conf" && [[ "$(uc_php "\$u = new UpdateCheck(\$argv[1], fn(\$x) => \"3.0.0\"); echo \$u->get(true)[\"command\"];")" == "curl -sSL https://nasaqcloud.com/downloads/raad/raad.sh | bash" ]]'
 rm -rf "$CP_T"
 
 check "raad.sh: يتحقق من بصمة SHA-256 قبل فك الحزمة، ويمرّر --uninstall إلى /opt/raad/uninstall.sh" \
     'awk "/sha256sum -c/{a=NR} /tar xzf/{b=NR} END{exit !(a && b && a<b)}" raad.sh && grep -q "exec bash /opt/raad/uninstall.sh" raad.sh'
 check "رابط التثبيت واحد في README وraad.sh وpackage.sh وUpdateCheck" \
-    'u=https://elmimar.com/downloads/raad; grep -q "$u/raad.sh" README.md && grep -q "$u" raad.sh && grep -q "$u" package.sh && grep -q "$u" dashboard/backend/src/Services/UpdateCheck.php && ! grep -q "ai.yomyat.ps" README.md'
+    'u=https://nasaqcloud.com/downloads/raad; grep -q "$u/raad.sh" README.md && grep -q "$u" raad.sh && grep -q "$u" package.sh && grep -q "$u" dashboard/backend/src/Services/UpdateCheck.php && ! grep -q "ai.yomyat.ps" README.md'
 check "ملفات النشر العام موجودة: LICENSE وINSTALL.md وSECURITY.md وCHANGELOG.md" \
     '[[ -s LICENSE && -s INSTALL.md && -s SECURITY.md && -s CHANGELOG.md ]] && grep -q "MIT License" LICENSE'
 

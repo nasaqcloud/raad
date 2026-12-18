@@ -1,14 +1,14 @@
 # ⚡ رعد · Raad
 
-> أداة مجانية ومفتوحة المصدر لتسريع سيرفرات cPanel/WHM، من **[المعمار El Mimar](https://elmimar.com)**
-> A free, open-source speed and health toolkit for cPanel/WHM servers, by **[El Mimar](https://elmimar.com)**
+> أداة مجانية ومفتوحة المصدر لتسريع سيرفرات cPanel/WHM، من **[نسق Nasaq](https://nasaqcloud.com)**
+> A free, open-source speed and health toolkit for cPanel/WHM servers, by **[Nasaq](https://nasaqcloud.com)**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 [العربية](#العربية) · [English](#english)
 
 ```bash
-curl -sSL https://elmimar.com/downloads/raad/raad.sh | bash
+curl -sSL https://nasaqcloud.com/downloads/raad/raad.sh | bash
 ```
 
 ---
@@ -19,7 +19,7 @@ curl -sSL https://elmimar.com/downloads/raad/raad.sh | bash
 
 رعد إضافة WHM تضع Nginx أمام Apache تلقائيًا، وتفحص قاعدة البيانات وPHP والقرص والبريد والأمان، ثم تعرض كل تحسين بقيمته الآن وبعده وتنفّذه بزر واحد يمكن التراجع عنه. الواجهة بالعربية والإنجليزية.
 
-صفحة المنتج: <https://elmimar.com/raad/>
+صفحة المنتج: <https://nasaqcloud.com/raad/>
 
 ### المزايا
 
@@ -47,7 +47,7 @@ curl -sSL https://elmimar.com/downloads/raad/raad.sh | bash
 ### التثبيت
 
 ```bash
-curl -sSL https://elmimar.com/downloads/raad/raad.sh | bash
+curl -sSL https://nasaqcloud.com/downloads/raad/raad.sh | bash
 ```
 
 المثبّت ينزّل الحزمة وبصمتها ويتوقف إن لم تتطابق بصمة SHA-256. بعدها افتح **WHM ← Plugins ← Raad**.
@@ -55,7 +55,7 @@ curl -sSL https://elmimar.com/downloads/raad/raad.sh | bash
 تفضّل قراءة السكربت قبل تشغيله؟
 
 ```bash
-curl -sSLO https://elmimar.com/downloads/raad/raad.sh
+curl -sSLO https://nasaqcloud.com/downloads/raad/raad.sh
 less raad.sh
 bash raad.sh
 ```
@@ -63,7 +63,7 @@ bash raad.sh
 أو من المصدر:
 
 ```bash
-git clone https://github.com/elmimar/raad.git
+git clone https://github.com/nasaqcloud/raad.git
 cd raad
 bash install.sh
 ```
@@ -125,7 +125,7 @@ bash tests/webserver/run.sh                 # اختبارات Nginx حقيقي�
 
 ### الترخيص
 
-MIT · © 2026 [المعمار El Mimar](https://elmimar.com). انظر [LICENSE](LICENSE). سجل الإصدارات: [CHANGELOG.md](CHANGELOG.md).
+MIT · © 2026 [نسق Nasaq](https://nasaqcloud.com). انظر [LICENSE](LICENSE). سجل الإصدارات: [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
@@ -135,7 +135,7 @@ MIT · © 2026 [المعمار El Mimar](https://elmimar.com). انظر [LICENSE
 
 Raad is a WHM plugin that puts Nginx in front of Apache automatically, checks your database, PHP, disk, mail and security, then shows every improvement with its before and after value and applies it with one button you can undo. The dashboard is in Arabic and English.
 
-Product page: <https://elmimar.com/raad/>
+Product page: <https://nasaqcloud.com/raad/>
 
 ### Features
 
@@ -163,7 +163,7 @@ Product page: <https://elmimar.com/raad/>
 ### Install
 
 ```bash
-curl -sSL https://elmimar.com/downloads/raad/raad.sh | bash
+curl -sSL https://nasaqcloud.com/downloads/raad/raad.sh | bash
 ```
 
 The installer downloads the package and its checksum, and stops if the SHA-256 does not match. Then open **WHM → Plugins → Raad**.
@@ -171,7 +171,7 @@ The installer downloads the package and its checksum, and stops if the SHA-256 d
 Prefer to read the script first?
 
 ```bash
-curl -sSLO https://elmimar.com/downloads/raad/raad.sh
+curl -sSLO https://nasaqcloud.com/downloads/raad/raad.sh
 less raad.sh
 bash raad.sh
 ```
@@ -179,7 +179,7 @@ bash raad.sh
 Or from source:
 
 ```bash
-git clone https://github.com/elmimar/raad.git
+git clone https://github.com/nasaqcloud/raad.git
 cd raad
 bash install.sh
 ```
@@ -241,4 +241,4 @@ Issues and pull requests are welcome. Please open an issue before a large change
 
 ### License
 
-MIT · © 2026 [El Mimar](https://elmimar.com). See [LICENSE](LICENSE). Release notes: [CHANGELOG.md](CHANGELOG.md).
+MIT · © 2026 [Nasaq](https://nasaqcloud.com). See [LICENSE](LICENSE). Release notes: [CHANGELOG.md](CHANGELOG.md).

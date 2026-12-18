@@ -232,8 +232,8 @@ check "X-Real-IP المُرسَل إلى Apache هو IP العميل الحقي�
     '[[ "$(hdr X-Apache-RealIp)" == 10.77.0.30 ]]'
 check "Apache يرى IP العميل بعد mod_remoteip لا IP Nginx" \
     '[[ "$(hdr X-Apache-Client)" == 10.77.0.30 ]]'
-check "X-Server-Powered-By: Raad (elmimar.com)" \
-    '[[ "$(hdr X-Server-Powered-By)" == "Raad (elmimar.com)" ]]'
+check "X-Server-Powered-By: Raad (nasaqcloud.com)" \
+    '[[ "$(hdr X-Server-Powered-By)" == "Raad (nasaqcloud.com)" ]]'
 http alpha.test /nginx_status
 check "‎/nginx_status ممنوع من الخارج (allow 127.0.0.1)" '[[ "$(code)" == 403 ]]'
 

@@ -1387,7 +1387,7 @@ final class SecurityScan
                 CURLOPT_CONNECTTIMEOUT => 4,
                 CURLOPT_SSL_VERIFYPEER => false,
                 CURLOPT_SSL_VERIFYHOST => 0,
-                CURLOPT_USERAGENT      => 'Raad-SecurityScan/1.0 (+https://elmimar.com/raad/)',
+                CURLOPT_USERAGENT      => 'Raad-SecurityScan/1.0 (+https://nasaqcloud.com/raad/)',
                 CURLOPT_MAXREDIRS      => 0,
             ]);
             $body = curl_exec($ch);

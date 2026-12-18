@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ══════════════════════════════════════════════════════════════════════════════
-#  Raad (رعد) — من المعمار El Mimar — package.sh
+#  Raad (رعد) — من نسق Nasaq — package.sh
 #
 #  يبني حزمة الإصدار الجاهزة للرفع: dist/raad-latest.tar.gz (+ .sha256)
 #
@@ -35,7 +35,7 @@ STAGE_ROOT="${STAGING_DIR}/${PKG_NAME}"
 # RAAD_UPLOAD_SERVER، وRAAD_UPLOAD_PATH) كي لا يُنشر عنوان سيرفر الرفع الخاص.
 UPLOAD_SERVER="${RAAD_UPLOAD_SERVER:-}"
 UPLOAD_PATH="${RAAD_UPLOAD_PATH:-}"
-DOWNLOAD_URL="${RAAD_DOWNLOAD_URL:-https://elmimar.com/downloads/raad}"
+DOWNLOAD_URL="${RAAD_DOWNLOAD_URL:-https://nasaqcloud.com/downloads/raad}"
 
 # مجلد التثبيت على السيرفر — يُذكر في رسائل المساعدة فقط
 INSTALL_DIR_HINT="/opt/${PKG_NAME}"

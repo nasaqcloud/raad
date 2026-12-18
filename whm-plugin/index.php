@@ -21,7 +21,7 @@ if ($remoteUser !== 'root') {
 }
 
 // ── الهوية ─────────────────────────────────────────────────────────────────
-const RAAD_URL = 'https://elmimar.com/raad/';
+const RAAD_URL = 'https://nasaqcloud.com/raad/';
 
 // ── مسار التثبيت ────────────────────────────────────────────────────────────
 const RAAD_INSTALL_DIR  = '/opt/raad';
@@ -218,7 +218,7 @@ $RAAD_ICON = static fn (string $n): string => '<svg class="ico" aria-hidden="tru
                     <button type="button" class="raad-lang-btn<?php echo $code === $RAAD_LANG ? ' on' : ''; ?>" data-lang="<?php echo $code; ?>" lang="<?php echo $code; ?>"><?php echo htmlspecialchars($name, ENT_QUOTES); ?></button>
 <?php endforeach; ?>
                 </div>
-                <div class="raad-nav-by"><span class="mono raad-nav-ver">v<?php echo htmlspecialchars(RAAD_VERSION, ENT_QUOTES); ?></span> · <a href="https://elmimar.com" target="_blank" rel="noopener"><?php echo raad_t('من المعمار · El Mimar'); ?></a></div>
+                <div class="raad-nav-by"><span class="mono raad-nav-ver">v<?php echo htmlspecialchars(RAAD_VERSION, ENT_QUOTES); ?></span> · <a href="https://nasaqcloud.com" target="_blank" rel="noopener"><?php echo raad_t('من نسق · Nasaq'); ?></a></div>
             </div>
         </div>
     </aside>
@@ -251,13 +251,13 @@ $RAAD_ICON = static fn (string $n): string => '<svg class="ico" aria-hidden="tru
             <div class="view" id="view-software" data-view="software"></div>
         </div>
 
-        <!-- ── الهوية: رعد أداة مجانية من المعمار ── -->
+        <!-- ── الهوية: رعد أداة مجانية من نسق ── -->
         <footer class="raad-footer">
             <span><strong><?php echo raad_t('رعد Raad'); ?></strong> <?php echo raad_t('— أداة مجانية لتسريع سيرفرات cPanel من'); ?>
-                <a href="https://elmimar.com" target="_blank" rel="noopener"><?php echo raad_t('المعمار El Mimar'); ?></a></span>
+                <a href="https://nasaqcloud.com" target="_blank" rel="noopener"><?php echo raad_t('نسق Nasaq'); ?></a></span>
             <span class="raad-footer-links">
                 <a href="<?php echo RAAD_URL; ?>" target="_blank" rel="noopener"><?php echo raad_t('صفحة رعد'); ?></a>
-                <a href="https://elmimar.com/products/cache" target="_blank" rel="noopener"><?php echo raad_t('El Mimar Cache لووردبريس'); ?></a>
+                <a href="https://nasaqcloud.com/elmimar-cache/" target="_blank" rel="noopener"><?php echo raad_t('كاش نسق لووردبريس'); ?></a>
             </span>
         </footer>
     </main>
@@ -2733,7 +2733,7 @@ function barqConfirmText(domain, on) {
         + t('الملفات الثابتة و‎/.well-known‎ تبقى كما هي.\n\n')
         + t('• برق جديد وغير مُجرَّب تحت حمل على هذا السيرفر.\n')
         + t('• سقوط المحرك لا يُسقط الموقع: Nginx يحوّل الطلب إلى Apache مباشرةً بمنفذه الصحيح.\n')
-        + t('• الإبطال بالوسوم يحتاج إضافة «El Mimar Cache» على الموقع، وهي غير مثبَّتة بعد — ')
+        + t('• الإبطال بالوسوم يحتاج إضافة «كاش نسق» على الموقع، وهي غير مثبَّتة بعد — ')
         + t('فالكاش سيعمل بالمدة (TTL) وحدها، ومقال تُعدّله يبقى قديمًا حتى تنتهي مدته.\n')
         + t('• برق كاش صفحات ولا يشترط ووردبريس؛ لكن الإبطال بالوسوم يشترط الإضافة.\n\n')
         + t('للإلغاء: أطفئ المفتاح نفسه (أو احذف الدومين من هنا) — يعود السلوك السابق حرفيًا في أقل من دقيقة. ')

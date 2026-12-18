@@ -23,7 +23,7 @@
 
 declare(strict_types=1);
 
-const GENERATED_HEADER = "# ══ Raad (رعد) من المعمار El Mimar — https://elmimar.com/products/raad ══\n"
+const GENERATED_HEADER = "# ══ Raad (رعد) من نسق Nasaq — https://nasaqcloud.com/raad/ ══\n"
     . "# مولَّد تلقائيًا، لا تعدّله يدويًا (يُعاد توليده كل دقيقة)\n"
     . "# الإعدادات من WHM ← Raad ← إعدادات الويب سيرفر. قواعدك الخاصة: /etc/nginx/raad/custom_rules.conf\n";
 
@@ -1424,7 +1424,7 @@ function locations_conf(array $s, array $bot, bool $barq = false, array $hostCac
     $out .= "include /etc/nginx/raad/wp_hardening.conf;\n";
     $out .= "\nadd_header X-Raad-Cache \$upstream_cache_status;\n";
     if ($s['powered_by_header']) {
-        $out .= "add_header X-Server-Powered-By \"Raad (elmimar.com)\";\n";
+        $out .= "add_header X-Server-Powered-By \"Raad (nasaqcloud.com)\";\n";
     }
 
     if ($s['block_xmlrpc']) {

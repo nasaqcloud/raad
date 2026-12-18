@@ -2,8 +2,8 @@
 # ══════════════════════════════════════════════════════════════════════════════
 #  Raad (رعد) — raad.sh — المثبّت السريع
 #
-#    curl -sSL https://elmimar.com/downloads/raad/raad.sh | bash
-#    curl -sSL https://elmimar.com/downloads/raad/raad.sh | bash -s -- --uninstall
+#    curl -sSL https://nasaqcloud.com/downloads/raad/raad.sh | bash
+#    curl -sSL https://nasaqcloud.com/downloads/raad/raad.sh | bash -s -- --uninstall
 #
 #  يُنزّل raad-latest.tar.gz وبصمته، ويرفض المتابعة إن لم تتطابق البصمة، ثم يشغّل
 #  install.sh من النسخة المُنزّلة. لا يغيّر شيئًا قبل اجتياز كل الفحوص.
@@ -11,7 +11,7 @@
 # ══════════════════════════════════════════════════════════════════════════════
 set -euo pipefail
 
-URL="${RAAD_DOWNLOAD_URL:-https://elmimar.com/downloads/raad}"
+URL="${RAAD_DOWNLOAD_URL:-https://nasaqcloud.com/downloads/raad}"
 TARBALL="raad-latest.tar.gz"
 
 RED='\033[0;31m'; GREEN='\033[0;32m'; NC='\033[0m'

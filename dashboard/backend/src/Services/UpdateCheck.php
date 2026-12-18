@@ -15,7 +15,7 @@ namespace Raad\Services;
  */
 final class UpdateCheck
 {
-    public const DEFAULT_URL = 'https://elmimar.com/downloads/raad';
+    public const DEFAULT_URL = 'https://nasaqcloud.com/downloads/raad';
     public const TTL_SECONDS = 43200;
 
     /** @var callable(string): ?string */

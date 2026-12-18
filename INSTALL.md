@@ -14,7 +14,7 @@
 ## التثبيت
 
 ```bash
-curl -sSL https://elmimar.com/downloads/raad/raad.sh | bash
+curl -sSL https://nasaqcloud.com/downloads/raad/raad.sh | bash
 ```
 
 المثبّت ينزّل الحزمة وبصمتها، ويرفض المتابعة إن لم تتطابق بصمة SHA-256. بعدها يظهر **Raad** في WHM ← Plugins.
@@ -22,7 +22,7 @@ curl -sSL https://elmimar.com/downloads/raad/raad.sh | bash
 أو من المصدر:
 
 ```bash
-git clone https://github.com/elmimar/raad.git
+git clone https://github.com/nasaqcloud/raad.git
 cd raad
 bash install.sh
 ```
@@ -82,7 +82,7 @@ AlmaLinux, Rocky Linux or CloudLinux 8, 9 or 10 · cPanel/WHM 118+ · MariaDB or
 ## Install
 
 ```bash
-curl -sSL https://elmimar.com/downloads/raad/raad.sh | bash
+curl -sSL https://nasaqcloud.com/downloads/raad/raad.sh | bash
 ```
 
 The installer downloads the package and its checksum and stops if the SHA-256 does not match. Raad then appears under WHM → Plugins.

@@ -26,7 +26,7 @@ $tmp = sys_get_temp_dir() . '/raad-barq-addon-' . getmypid();
 @mkdir($tmp . '/data', 0700, true);
 copy($repo . '/config/webserver.schema.json', $tmp . '/config/webserver.schema.json');
 register_shutdown_function(static function () use ($tmp): void { exec('rm -rf ' . escapeshellarg($tmp)); });
-// قاعدة بيانات مؤقتة: بدونها يحاول DB::getInstance() إنشاء /opt/raad/data فيفشل على أي جهاز بلا رعد مثبَّت
+// قاعدة قياسات مؤقتة: بدونها يحاول BarqController فتح /opt/raad/data/metrics.db
 \Raad\Services\DB::getInstance($tmp . '/data/metrics.db');
 
 // ── بدون الإضافة ───────────────────────────────────────────────────────────
