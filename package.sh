@@ -70,6 +70,7 @@ CRITICAL_PATHS=(
     modules/webserver_composer/nginx_sync.sh
     modules/migrate/migrate.sh
     modules/cache_manager/cache_purge.sh
+    modules/cache_manager/barq_addon.sh
     bin/raad
     wordpress/raad-cache-helper/raad-cache-helper.php
     dashboard/backend/src/Services/CommandRunner.php

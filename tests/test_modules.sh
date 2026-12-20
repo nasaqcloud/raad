@@ -2475,12 +2475,14 @@ check "package.sh: modules/barq ليس في CRITICAL_PATHS ويُحذف من ا�
     '! grep -qE "^\s+modules/barq/" package.sh && grep -q "rm -rf \"\${STAGE_ROOT}/modules/barq\"" package.sh && grep -q "الأرشيف يحمل modules/barq" package.sh'
 check "install.sh: لا يضع modules/barq إلا بـ RAAD_WITH_BARQ=1، ولا يمسّ تثبيتًا قائمًا يحمله" \
     'grep -q "RAAD_WITH_BARQ:-0" install.sh && grep -q "HAD_BARQ -eq 0" install.sh && ! grep -qE "^chmod \+x .*modules/barq/" install.sh'
-check "تبويب الكاش: بطاقة برق مخفية حتى يقول الخادم addon=true (والنسخة في WHM مطابقة)" \
-    'grep -q "id=\"barq-card\" hidden" dashboard/frontend/js/views/cache-manager.js && grep -q "if (!BARQ?.addon) return;" dashboard/frontend/js/views/cache-manager.js && grep -q "id=\"barq-card\" hidden" whm-plugin/index.php'
+check "تبويب الكاش: بطاقة إدارة برق مخفية حتى يقول الخادم addon=true، وبدلها بطاقة «تثبيت برق» (والنسخة في WHM مطابقة)" \
+    'grep -q "id=\"barq-card\" hidden" dashboard/frontend/js/views/cache-manager.js && grep -q "if (!BARQ?.addon) {" dashboard/frontend/js/views/cache-manager.js && grep -q "id=\"barq-offer-card\" hidden" whm-plugin/index.php && grep -q "id=\"barq-card\" hidden" whm-plugin/index.php'
 check "nginx_sync.sh: يتخطى برق حين لا يوجد barq_apache.sh (كل استدعاء محروس بـ -x)" \
     'awk "/\"\\\$BARQ_APACHE_SYNC\" (check|apply|clean)/ { if (\$0 !~ /-x \"\\\$BARQ_APACHE_SYNC\"/ && prev !~ /-x \"\\\$BARQ_APACHE_SYNC\"/) bad=1; n++ } { prev=\$0 } END { exit !(n>=3 && !bad) }" modules/webserver_composer/nginx_sync.sh'
 PKG_T=$(mktemp -d "${TMPDIR:-/tmp}/raad-pkg-test.XXXXXX")
 if cp -r . "$PKG_T/src" 2>/dev/null && rm -rf "$PKG_T/src/.git" && (cd "$PKG_T/src" && bash package.sh >/dev/null 2>&1); then
+    check "الحزمة الفعلية: تحمل modules/cache_manager/barq_addon.sh (طريق تثبيت برق الوحيد)" \
+        'grep -qx "raad/modules/cache_manager/barq_addon.sh" < <(tar tzf "$PKG_T/src/dist/raad-latest.tar.gz")'
     check "الحزمة الفعلية: بلا modules/barq، والبصمة سليمة" \
         '! tar tzf "$PKG_T/src/dist/raad-latest.tar.gz" | grep -q "^raad/modules/barq" && (cd "$PKG_T/src/dist" && sha256sum -c raad-latest.tar.gz.sha256 >/dev/null 2>&1)'
     check "الحزمة الفعلية: VERSION بجانبها يطابق VERSION في المستودع" \
@@ -2489,6 +2491,55 @@ else
     fail "package.sh فشل في بناء الحزمة"
 fi
 rm -rf "$PKG_T"
+
+# ══════════════════════════════════════════════════════════════════════════════
+section "32) تثبيت إضافة برق وإزالتها — زر في رعد وأمر raad barq"
+# ══════════════════════════════════════════════════════════════════════════════
+check "barq_addon.sh: صياغة Bash سليمة" 'bash -n modules/cache_manager/barq_addon.sh'
+check "CommandRunner: barq_addon في القائمة البيضاء، ووسائطه ثابتة بلا رابط ولا مسار" \
+    'grep -q "'"'"'barq_addon'"'"' *=> '"'"'/opt/raad/modules/cache_manager/barq_addon.sh'"'"'" dashboard/backend/src/Services/CommandRunner.php && grep -q "ADDON_ARGS   = \['"'"'install'"'"', '"'"'remove'"'"', '"'"'status'"'"'\]" dashboard/backend/src/Controllers/BarqController.php'
+check "المسار POST /api/cache/barq/addon مسجَّل، والواجهة وWHM تستدعيانه" \
+    'grep -q "/api/cache/barq/addon" dashboard/backend/src/Router.php && grep -q "barqAddon:" dashboard/frontend/js/api.js && grep -q "barqAddon:" whm-plugin/index.php'
+check "raad barq: أمر في سطر الأوامر يمرّ إلى barq_addon.sh" \
+    'grep -q "run cache_manager/barq_addon.sh" bin/raad && grep -q "raad barq install" bin/raad'
+check "tools/build_barq_addon.sh: صياغة سليمة، ثنائي ثابت لـ linux/amd64، وأرشيف قابل لإعادة الإنتاج" \
+    'bash -n tools/build_barq_addon.sh && grep -q "CGO_ENABLED=0 GOOS=linux GOARCH=amd64" tools/build_barq_addon.sh && grep -q -- "--sort=name" tools/build_barq_addon.sh && grep -q "gzip -n" tools/build_barq_addon.sh'
+
+# حزمة وهمية بنفس بنية الحزمة الحقيقية (ثنائي «ELF x86_64» من 20 بايتًا يكفي للفحص)
+BA_T=$(mktemp -d "${TMPDIR:-/tmp}/raad-barq-addon-test.XXXXXX")
+BA_ROOT="$BA_T/root"; BA_HOME="$BA_ROOT/opt/raad"
+mkdir -p "$BA_HOME/modules" "$BA_HOME/data" "$BA_T/pkg/barq-addon/modules/barq/bin"
+cp -r modules/lib modules/cache_manager "$BA_HOME/modules/"
+printf '#!/bin/bash\n' > "$BA_T/pkg/barq-addon/modules/barq/barq_ctl.sh"
+printf '#!/bin/bash\n' > "$BA_T/pkg/barq-addon/modules/barq/install_barq.sh"
+printf '\x7fELF\x02\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00\x3e\x00' > "$BA_T/pkg/barq-addon/modules/barq/bin/barq-engine"
+echo "9.9.9" > "$BA_T/pkg/barq-addon/VERSION"
+tar -C "$BA_T/pkg" -czf "$BA_T/good.tgz" barq-addon
+BA_SHA=$(sha256sum "$BA_T/good.tgz" | cut -d' ' -f1)
+( cd "$BA_T/pkg" && ln -s /etc/passwd barq-addon/modules/barq/evil && tar -czf "$BA_T/symlink.tgz" barq-addon && rm barq-addon/modules/barq/evil )
+mkdir -p "$BA_T/x" && echo hi > "$BA_T/x/f" && tar -C "$BA_T" -czf "$BA_T/escape.tgz" --transform 's,^x,barq-addon/../../escape,' x 2>/dev/null
+ba() { env RAAD_LOG=/dev/null RAAD_INSTALL_DIR="$BA_HOME" RAAD_BARQ_ROOT="$BA_ROOT" bash "$BA_HOME/modules/cache_manager/barq_addon.sh" "$@" 2>&1; }
+
+check "barq_addon install: بصمة خاطئة ⇒ يرفض ولا يضع modules/barq" \
+    '! ba install --file "$BA_T/good.tgz" --sha256 "$(printf "0%.0s" {1..64})" >/dev/null && [[ ! -e "$BA_HOME/modules/barq" ]]'
+check "barq_addon install: بلا بصمة إطلاقًا ⇒ يرفض" \
+    'cp "$BA_T/good.tgz" "$BA_T/nosha.tgz" && ! ba install --file "$BA_T/nosha.tgz" >/dev/null && [[ ! -e "$BA_HOME/modules/barq" ]]'
+check "barq_addon install: حزمة تحمل رابطًا رمزيًا ⇒ تُرفض قبل الفكّ" \
+    'out=$(ba install --file "$BA_T/symlink.tgz" --sha256 "$(sha256sum "$BA_T/symlink.tgz" | cut -d" " -f1)"); [[ $? -ne 0 ]] && grep -q "روابط" <<< "$out" && [[ ! -e "$BA_HOME/modules/barq" ]]'
+check "barq_addon install: مسار يخرج من barq-addon/ (..) ⇒ يُرفض ولا يُكتب شيء خارجه" \
+    'out=$(ba install --file "$BA_T/escape.tgz" --sha256 "$(sha256sum "$BA_T/escape.tgz" | cut -d" " -f1)"); [[ $? -ne 0 ]] && [[ ! -e "$BA_T/escape" && ! -e "$BA_ROOT/escape" && ! -e "$BA_HOME/modules/barq" ]]'
+check "barq_addon install: حزمة سليمة ⇒ modules/barq بإصدارها، والسكربتات والثنائي قابلة للتنفيذ" \
+    'ba install --file "$BA_T/good.tgz" --sha256 "$BA_SHA" >/dev/null && [[ "$(cat "$BA_HOME/modules/barq/VERSION")" == 9.9.9 && -x "$BA_HOME/modules/barq/barq_ctl.sh" && -x "$BA_HOME/modules/barq/bin/barq-engine" ]]'
+check "barq_addon install مرة ثانية: تحديث في مكانه بلا بقايا .new/.old" \
+    'out=$(ba install --file "$BA_T/good.tgz" --sha256 "$BA_SHA") && grep -q "حُدِّثت" <<< "$out" && [[ ! -e "$BA_HOME/modules/barq.new" && ! -e "$BA_HOME/modules/barq.old" ]]'
+check "barq_addon status: يعرض الإصدار" 'ba status | grep -q "9.9.9"'
+check "barq_addon remove: يرفض ما دام دومين مطلوبًا لبرق في قرار المولّد، ويُبقي الإضافة" \
+    'echo "{\"barq\":{\"requested\":[\"a.test\"],\"active\":[]}}" > "$BA_HOME/data/webserver_state.json"; out=$(ba remove); [[ $? -ne 0 ]] && grep -q "a.test" <<< "$out" && [[ -f "$BA_HOME/modules/barq/barq_ctl.sh" ]]'
+check "barq_addon remove: بلا دومين ⇒ يحذف modules/barq والخدمة والثنائي ويُبقي /etc/barq" \
+    'echo "{\"barq\":{\"requested\":[],\"active\":[]}}" > "$BA_HOME/data/webserver_state.json"; mkdir -p "$BA_ROOT/etc/barq" "$BA_ROOT/usr/local/bin" "$BA_ROOT/etc/systemd/system" && touch "$BA_ROOT/usr/local/bin/barq-engine" "$BA_ROOT/etc/systemd/system/barq-engine.service" && ba remove >/dev/null && [[ ! -e "$BA_HOME/modules/barq" && ! -e "$BA_ROOT/usr/local/bin/barq-engine" && ! -e "$BA_ROOT/etc/systemd/system/barq-engine.service" && -d "$BA_ROOT/etc/barq" ]]'
+check "barq_addon remove --purge: يحذف /etc/barq أيضًا" \
+    'ba remove --purge >/dev/null && [[ ! -e "$BA_ROOT/etc/barq" ]]'
+rm -rf -- "$BA_T"
 
 # ══════════════════════════════════════════════════════════════════════════════
 echo ""

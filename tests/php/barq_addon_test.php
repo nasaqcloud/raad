@@ -19,6 +19,7 @@ use Raad\Controllers\BarqController;
 use Raad\Controllers\WebServerController;
 
 function ok(bool $c, string $n): void { echo ($c ? 'PASS ' : 'FAIL ') . $n . "\n"; }
+function throwsAny(callable $f): bool { try { $f(); return false; } catch (InvalidArgumentException $e) { return true; } }
 function throws(callable $f): bool { try { $f(); return false; } catch (Throwable $e) { return str_contains($e->getMessage(), 'برق') || str_contains($e->getMessage(), 'Barq'); } }
 
 $tmp = sys_get_temp_dir() . '/raad-barq-addon-' . getmypid();
@@ -26,14 +27,16 @@ $tmp = sys_get_temp_dir() . '/raad-barq-addon-' . getmypid();
 @mkdir($tmp . '/data', 0700, true);
 copy($repo . '/config/webserver.schema.json', $tmp . '/config/webserver.schema.json');
 register_shutdown_function(static function () use ($tmp): void { exec('rm -rf ' . escapeshellarg($tmp)); });
-// قاعدة قياسات مؤقتة: بدونها يحاول BarqController فتح /opt/raad/data/metrics.db
+// قاعدة بيانات مؤقتة: بدونها يحاول DB::getInstance() إنشاء /opt/raad/data فيفشل على أي جهاز بلا رعد مثبَّت
 \Raad\Services\DB::getInstance($tmp . '/data/metrics.db');
 
 // ── بدون الإضافة ───────────────────────────────────────────────────────────
 ok(!BarqController::addonInstalled($tmp), 'بلا modules/barq: الإضافة غير مثبَّتة');
 
 $barq = new BarqController(null, null, $tmp);
-ok($barq->getStatus([]) === ['addon' => false], 'GET /api/cache/barq يعيد addon=false فقط (لا قراءة دومينات ولا تشغيل أوامر)');
+ok($barq->getStatus([]) === ['addon' => false, 'installable' => true], 'GET /api/cache/barq يعيد addon=false وinstallable فقط (لا قراءة دومينات ولا تشغيل أوامر)');
+ok(throwsAny(fn() => $barq->addon(['_body' => ['action' => 'rm -rf /']])), 'POST /api/cache/barq/addon يرفض أي إجراء غير install/remove');
+ok(throws(fn() => $barq->addon(['_body' => ['action' => 'remove']])), 'إزالة برق مرفوضة وهو غير مثبَّت');
 ok(throws(fn() => $barq->toggleHost(['_body' => ['domain' => 'a.test', 'enabled' => true]])), 'تفعيل برق لدومين مرفوض بلا الإضافة');
 ok(throws(fn() => $barq->install([])), 'تثبيت محرك برق مرفوض بلا الإضافة');
 ok(throws(fn() => $barq->killSwitch(['_body' => ['enabled' => true]])), 'مفتاح طوارئ برق مرفوض بلا الإضافة');

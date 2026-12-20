@@ -507,6 +507,7 @@ window.RAAD_LANGS = <?php echo json_encode(\Raad\Services\Lang::SUPPORTED, JSON_
         wpHelper:           (body) => apiFetch('POST', '/api/cache/wp-helper', body),
         getMigratePlan:     () => apiFetch('GET',  '/api/migrate/plan'),
         runMigrate:         (body) => apiFetch('POST', '/api/migrate/run', body),
+        barqAddon:          (action) => apiFetch('POST', '/api/cache/barq/addon', { action, async: true }),
         getCacheLevel:      () => apiFetch('GET',  '/api/cache/level'),
         setCacheLevel:      (level, opts = {}) => apiFetch('POST', '/api/cache/level', { level, ...opts }),
         flushCache:         (warm = false) => apiFetch('POST', '/api/cache/flush', { warm }),
@@ -2361,6 +2362,8 @@ function initCache(container) {
     // برق (Barq)
     loadBarq();
     document.getElementById('barq-install-btn')?.addEventListener('click', installBarq);
+    document.getElementById('barq-addon-install-btn')?.addEventListener('click', () => barqAddon('install'));
+    document.getElementById('barq-addon-remove-btn')?.addEventListener('click', () => barqAddon('remove'));
     document.getElementById('barq-kill-toggle')?.addEventListener('change', toggleBarqKill);
     document.getElementById('barq-hosts')?.addEventListener('change', onBarqHostToggle);
 
@@ -2440,10 +2443,24 @@ function buildHTML() {
         <div style="overflow-x:auto"><table class="data-table" id="dc-table"><tbody><tr><td>${t('جارٍ التحميل...')}</td></tr></tbody></table></div>
     </div>
 
+    <!-- برق (Barq) غير مثبَّت: إضافة اختيارية يثبّتها المستخدم إن أراد -->
+    <div class="card cm-card" id="barq-offer-card" hidden>
+        <div class="card-header">
+            <div class="card-title">${icon('bolt')}${t('برق (Barq) — إضافة اختيارية · تجريبي')}</div>
+            <span class="status-badge status-info">${t('غير مثبَّتة')}</span>
+        </div>
+        <p class="cm-note">${t('محرك كاش صفحات من نسق يعمل خلف Nginx: يخدم الصفحات من الذاكرة ويمسحها بالوسوم عند النشر. رعد يعمل كاملًا بدونه.')}</p>
+        <p class="cm-note">${t('التثبيت ينزّل الإضافة من nasaqcloud.com ويتحقق من بصمتها، ولا يغيّر أي موقع: برق لا يعمل لدومين قبل أن تفعّله له بنفسك. ويُزال بزر واحد.')}</p>
+        <div class="cm-actions">
+            <button class="btn btn-primary btn-sm" id="barq-addon-install-btn">${icon('download', 'ico-sm')}${t('تثبيت برق')}</button>
+        </div>
+        <pre class="mono cm-out" id="barq-addon-output" style="display:none"></pre>
+    </div>
+
     <!-- برق (Barq): كاش صفحات بالوسوم، دومينًا دومينًا -->
     <div class="card cm-card" id="barq-card" hidden>
         <div class="card-header">
-            <div class="card-title">${icon('bolt')}${t('برق (Barq) — كاش الصفحات بالوسوم')}</div>
+            <div class="card-title">${icon('bolt')}${t('برق (Barq) — كاش الصفحات بالوسوم · تجريبي')}</div>
             <span class="status-badge status-info" id="barq-engine-badge">${t('جارٍ التحميل...')}</span>
         </div>
         <div id="barq-notes" class="cm-notes"></div>
@@ -2451,6 +2468,7 @@ function buildHTML() {
         <div id="barq-hosts">${t('جارٍ التحميل...')}</div>
         <div class="cm-actions cm-actions-sep">
             <button class="btn btn-ghost btn-sm" id="barq-install-btn">${icon('download', 'ico-sm')}${t('تثبيت / تحديث المحرك')}</button>
+            <button class="btn btn-ghost btn-sm" id="barq-addon-remove-btn">${icon('trash', 'ico-sm')}${t('إزالة برق')}</button>
             <label class="cm-check cm-kill">
                 <input type="checkbox" id="barq-kill-toggle">
                 ${t('مفتاح الطوارئ: إيقاف كاش برق فورًا لكل المواقع')}
@@ -2491,6 +2509,7 @@ function buildHTML() {
     .cm-row-title { font-weight:600; }
     .cm-row-desc { font-size:12.5px; color:var(--text-muted); margin-top:3px; }
     .metric-label .ico { color:var(--text-muted); }
+    .cm-note { font-size:13px; line-height:1.85; color:var(--text-secondary); margin:0 0 10px; }
     .cm-notes { font-size:12.5px; line-height:1.9; color:var(--text-secondary); background:var(--bg-subtle); border:1px solid var(--border); border-radius:var(--r-md); padding:12px 16px; margin-bottom:14px; }
     .cm-master { font-size:12.5px; margin-bottom:14px; }
     .dc-purge { display:flex; gap:10px; align-items:flex-start; flex-wrap:wrap; }
@@ -2632,9 +2651,21 @@ async function loadBarq() {
         BARQ = null;
         return;   // البطاقة مخفية أصلًا؛ لا خطأ يُعرض عن إضافة قد لا تكون مثبَّتة
     }
-    // برق إضافة اختيارية: بدونها تبقى البطاقة مخفية
-    if (!BARQ?.addon) return;
-    document.getElementById('barq-card')?.removeAttribute('hidden');
+    // برق إضافة اختيارية: بدونها تظهر بطاقة العرض (تثبيت) بدل بطاقة الإدارة
+    const offer = document.getElementById('barq-offer-card');
+    const card  = document.getElementById('barq-card');
+    if (!BARQ?.addon) {
+        card?.setAttribute('hidden', '');
+        if (BARQ?.installable) offer?.removeAttribute('hidden');
+        return;
+    }
+    offer?.setAttribute('hidden', '');
+    card?.removeAttribute('hidden');
+    const rm = document.getElementById('barq-addon-remove-btn');
+    if (rm) {
+        rm.disabled = !BARQ.removable;
+        rm.title = BARQ.removable ? '' : t('عطّل برق لكل الدومينات أولًا');
+    }
     renderBarq(BARQ);
 }
 
@@ -2786,6 +2817,40 @@ async function installBarq() {
         showToast(r?.success ? t('محرك برق مثبَّت') : t('فشل التثبيت — راجع المخرجات'), r?.success ? 'success' : 'error', 9000);
     } catch (err) {
         showToast(t('فشل التثبيت — راجع المخرجات: {0}', err.message), 'error', 9000);
+    } finally {
+        if (btn) btn.disabled = false;
+        loadBarq();
+    }
+}
+
+async function barqAddon(action) {
+    const install = action === 'install';
+    const btn = document.getElementById(install ? 'barq-addon-install-btn' : 'barq-addon-remove-btn');
+    const outEl = document.getElementById(install ? 'barq-addon-output' : 'barq-install-output');
+    const ok = await showConfirm(
+        install ? t('تثبيت إضافة برق') : t('إزالة إضافة برق'),
+        install
+            ? t('ستُنزَّل إضافة برق من nasaqcloud.com ويُتحقَّق من بصمتها SHA-256 قبل فكّها. ')
+              + t('لا يتغيّر سلوك أي موقع: تفعّل برق لكل دومين بنفسك بعد التثبيت.')
+            : t('سيُوقَف محرك برق وتُحذف خدمته وملفاته من رعد. إعداده في /etc/barq يبقى لإعادة التثبيت. ')
+              + t('المواقع لا تتأثر: لا دومين يمرّ على برق الآن.'));
+    if (!ok) return;
+    if (btn) btn.disabled = true;
+    if (outEl) {
+        outEl.style.display = '';
+        outEl.textContent = install ? t('جارٍ تثبيت إضافة برق...\n') : t('جارٍ إزالة إضافة برق...\n');
+    }
+    try {
+        const r = await runLiveJob({
+            title: install ? t('تثبيت إضافة برق (Barq)') : t('إزالة إضافة برق (Barq)'),
+            outputEl: outEl,
+            fallbackText: install ? t('برق مثبَّت') : t('أُزيل برق'),
+        }, () => API.barqAddon(action));
+        const good = !!r?.success;
+        showToast(good ? (install ? t('برق مثبَّت') : t('أُزيل برق')) : t('فشلت العملية — راجع المخرجات'),
+            good ? 'success' : 'error', 9000);
+    } catch (err) {
+        showToast(t('فشلت العملية — راجع المخرجات: {0}', err.message), 'error', 9000);
     } finally {
         if (btn) btn.disabled = false;
         loadBarq();

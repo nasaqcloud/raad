@@ -129,6 +129,7 @@ export const API = {
     setBarqHost:      (domain, enabled) => apiFetch('POST', '/api/cache/barq/host', { domain, enabled }),
     installBarq:      (opts = {}) => apiFetch('POST', '/api/cache/barq/install', opts),
     setBarqKillSwitch:(enabled) => apiFetch('POST', '/api/cache/barq/kill-switch', { enabled }),
+    barqAddon:        (action) => apiFetch('POST', '/api/cache/barq/addon', { action, async: true }),
     getJobs:          () => apiFetch('GET', '/api/jobs'),
     getJob:           (id, offset = 0) => apiFetch('GET', `/api/jobs/${encodeURIComponent(id)}?offset=${encodeURIComponent(offset)}`),
 

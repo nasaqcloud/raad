@@ -38,6 +38,10 @@ class BarqController
     /** الوسائط الثابتة (ما عدا اسم الدومين الذي يُبنى من قائمة cPanel الفعلية) */
     public const CTL_ARGS = ['status', 'preflight', 'install', 'rotate-secret', 'kill-switch', 'on', 'off', '--domain'];
 
+    /** سكربت تثبيت الإضافة وإزالتها (يُشحن مع رعد) ووسائطه الوحيدة المسموحة */
+    public const ADDON_SCRIPT = 'barq_addon';
+    public const ADDON_ARGS   = ['install', 'remove', 'status'];
+
     /** بادئة صفوف التفعيل لكل دومين في current_config */
     public const HOST_PREFIX = 'barq_host_';
 
@@ -77,7 +81,8 @@ class BarqController
     public function getStatus(array $request): array
     {
         if (!self::addonInstalled($this->installDir)) {
-            return ['addon' => false];
+            // غير مثبَّت: الواجهة تعرض «برق — إضافة اختيارية» بزر تثبيت، ولا شيء غيره
+            return ['addon' => false, 'installable' => true];
         }
 
         $state  = $this->readState();
@@ -99,6 +104,8 @@ class BarqController
 
         return [
             'addon'     => true,
+            'version'   => $this->addonVersion(),
+            'removable' => !in_array('1', $saved, true) && $active === [],
             'master'    => $this->masterEnabled(),
             'engine'    => $this->engineStatus(),
             'hosts'     => $hosts,
@@ -237,6 +244,53 @@ class BarqController
     }
 
     /**
+     * POST /api/cache/barq/addon — {action: "install"|"remove", async: true}
+     *
+     * تثبيت إضافة برق (تنزيل الحزمة من nasaqcloud.com والتحقق من SHA-256 ثم وضع modules/barq)
+     * أو إزالتها. لا يمرّ أي موقع على برق بالتثبيت وحده. الإزالة تُرفض ما دام دومين مفعَّلًا
+     * لبرق — هنا من صفوف barq_host_ مباشرةً، وفي السكربت من قرار المولّد.
+     *
+     * @param array<string, mixed> $request
+     * @return array<string, mixed>
+     */
+    public function addon(array $request): array
+    {
+        $body   = is_array($request['_body'] ?? null) ? $request['_body'] : [];
+        $action = is_string($body['action'] ?? null) ? $body['action'] : '';
+        if (!in_array($action, ['install', 'remove'], true)) {
+            throw new InvalidArgumentException(Lang::t('الإجراء يجب أن يكون install أو remove.'));
+        }
+        if ($action === 'remove') {
+            if (!self::addonInstalled($this->installDir)) {
+                throw new InvalidArgumentException(Lang::t('برق إضافة اختيارية غير مثبَّتة على هذا السيرفر.'));
+            }
+            $on = array_keys(array_filter($this->savedHosts(), static fn ($v) => $v === '1'));
+            if ($on !== []) {
+                throw new InvalidArgumentException(Lang::t('عطّل برق لهذه الدومينات أولًا: {0}', implode(', ', $on)));
+            }
+        }
+
+        $label = $action === 'install'
+            ? Lang::t('تثبيت إضافة برق (Barq)')
+            : Lang::t('إزالة إضافة برق (Barq)');
+        if (\Raad\Services\JobRunner::isAsyncRequest($request)) {
+            $jobRunner = new \Raad\Services\JobRunner($this->runner(), $this->db);
+            $job       = $jobRunner->startSequence(
+                label: $label,
+                steps: [[
+                    'script_key'   => self::ADDON_SCRIPT,
+                    'allowed_args' => self::ADDON_ARGS,
+                    'args'         => [$action],
+                    'label'        => $label,
+                ]]
+            );
+            return ['async' => true, 'success' => true, 'job' => $job];
+        }
+
+        return $this->runner()->run(self::ADDON_SCRIPT, self::ADDON_ARGS, [$action]);
+    }
+
+    /**
      * POST /api/cache/barq/kill-switch — {enabled: true} ⇒ إيقاف فوري لكل الكاش
      *
      * @param array<string, mixed> $request
@@ -259,6 +313,14 @@ class BarqController
     }
 
     // ── Reading ─────────────────────────────────────────────────────────────
+
+    /** إصدار الإضافة المثبَّتة من modules/barq/VERSION (يكتبه barq_addon.sh) */
+    private function addonVersion(): ?string
+    {
+        $v = @file_get_contents($this->installDir . '/modules/barq/VERSION');
+        $v = is_string($v) ? trim($v) : '';
+        return preg_match('/^[0-9A-Za-z.+-]{1,40}$/', $v) ? $v : null;
+    }
 
     /** @return array<string, string> domain → '1'|'0' (الصفوف المحفوظة فعلًا) */
     private function savedHosts(): array

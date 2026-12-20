@@ -111,6 +111,9 @@ class CommandRunner
         // التفعيل/التعطيل لكل دومين ليس هنا: صف barq_host_<domain> ثم nginx_sync apply،
         // كي يبقى مولّد Nginx المصدر الوحيد لكل ملف تحت /etc/nginx.
         'barq_ctl'                      => '/opt/raad/modules/barq/barq_ctl.sh',
+        // تثبيت إضافة برق الاختيارية وإزالتها — مشحون مع رعد (برق نفسه لا يُشحن).
+        // الوسائط ثابتة في BarqController::ADDON_ARGS: لا رابط ولا مسار من الواجهة.
+        'barq_addon'                    => '/opt/raad/modules/cache_manager/barq_addon.sh',
     ];
 
     /**

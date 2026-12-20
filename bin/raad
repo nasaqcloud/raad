@@ -64,6 +64,11 @@ usage() {
   raad wp install|remove|status <domain>
                                        إضافة Raad Cache Helper لموقع ووردبريس (MU-plugin)
 
+  raad barq install [--file <pkg> [--sha256 <hex>]]
+                                       تثبيت إضافة برق الاختيارية أو تحديثها (من elmimar.com مع فحص SHA-256)
+  raad barq remove [--purge]           إزالة برق (يرفض ما دام دومين مفعَّلًا له)
+  raad barq status                     حالة إضافة برق ومحركها والدومينات
+
   raad update                          تحديث رعد من المصدر الرسمي (مع فحص SHA-256)
   raad uninstall [--dry-run]           إزالة رعد وإعادة السيرفر كما كان
   raad version
@@ -220,6 +225,9 @@ case "$CMD" in
     purge)     cmd_purge "$@" ;;
     cache)     cmd_cache "$@" ;;
     migrate)   cmd_migrate "$@" ;;
+    barq)      [[ $# -ge 1 ]] || die "الاستخدام: raad barq install|remove|status"
+               [[ "$1" == status ]] || need_root
+               run cache_manager/barq_addon.sh "$@" ;;
     wp)        need_root; [[ $# -eq 2 ]] || die "الاستخدام: raad wp install|remove|status <domain>"; run cache_manager/wp_helper.sh "$@" ;;
     update)    cmd_update "$@" ;;
     uninstall) need_root; [[ -f "$RAAD_HOME/uninstall.sh" ]] || die "uninstall.sh غير موجود"; bash "$RAAD_HOME/uninstall.sh" "$@" ;;

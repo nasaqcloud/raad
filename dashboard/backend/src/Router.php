@@ -193,6 +193,7 @@ class Router
         $this->addRoute('POST', '/api/cache/barq/host',        [$barq, 'toggleHost']);
         $this->addRoute('POST', '/api/cache/barq/install',     [$barq, 'install']);
         $this->addRoute('POST', '/api/cache/barq/kill-switch', [$barq, 'killSwitch']);
+        $this->addRoute('POST', '/api/cache/barq/addon',       [$barq, 'addon']);
 
         // الانتقال من Engintron أو ea-nginx: خطة (قراءة فقط) ثم تنفيذ في الخلفية مع تراجع تلقائي
         $mig = new MigrateController();
