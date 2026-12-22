@@ -57,3 +57,9 @@ $ws2  = new WebServerController(null, $tmp);
 $set2 = $ws2->getSettings([])['schema']['settings'];
 ok(isset($set2['barq']) && isset($set2['barq_engine_addr']), 'مع الإضافة: مفتاحا برق يظهران في الإعدادات');
 ok(!throws(fn() => $ws2->validateValues(['barq' => true])), 'مع الإضافة: حفظ barq=true مقبول');
+
+// ── ملاحظات preflight (3.1.1): أكواد ثابتة تُترجم، ولا نص حر من السكربت ────────────
+$n = BarqController::notes("[INFO] x\n@@BARQ_NOTE@@ no_nasaq\n@@BARQ_NOTE@@ other_cache WP Rocket\n@@BARQ_NOTE@@ evil <script>\n@@BARQ_NOTE@@ no_nasaq\n");
+ok(count($n) === 2, 'notes: كودان معروفان، والمكرر والمجهول يُتجاهلان');
+ok(str_contains($n[1] ?? '', 'WP Rocket') && !str_contains(implode('', $n), '<script>'), 'notes: اسم الإضافة يُمرَّر منقّى ولا نص حر');
+ok(BarqController::notes("@@BARQ_NOTE@@ other_cache <b>x</b>\n") !== [] && !str_contains(implode('', BarqController::notes("@@BARQ_NOTE@@ other_cache <b>x</b>\n")), '<'), 'notes: الوسيط يُنقّى من < و>');

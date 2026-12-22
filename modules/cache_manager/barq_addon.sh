@@ -88,7 +88,7 @@ do_install() {
 
     if [[ -n "$FILE" ]]; then
         [[ -f "$FILE" ]] || { log_error "الحزمة غير موجودة: $FILE"; exit 1; }
-        cp -- "$FILE" "$pkg"
+        cp -- "$FILE" "$pkg" || { log_error "تعذّر نسخ الحزمة (القرص ممتلئ؟)"; exit 1; }
         want="$SHA"
         [[ -z "$want" && -f "$FILE.sha256" ]] && want=$(awk '{print $1; exit}' "$FILE.sha256")
         [[ -n "$want" ]] || { log_error "لا بصمة SHA-256: مرّر --sha256 أو ضع $FILE.sha256 بجانبها"; exit 1; }
@@ -117,25 +117,36 @@ do_install() {
     bad=$(tar -tzf "$pkg" | grep -vE "^${PREFIX}(/|$)" ; tar -tzf "$pkg" | grep -E '(^|/)\.\.(/|$)')
     [[ -z "$bad" ]] || { log_error "الحزمة تحمل مسارات خارج ${PREFIX}/ — رُفضت"; exit 1; }
 
-    tar -xzf "$pkg" -C "$tmp" --no-same-owner --no-same-permissions
+    tar -xzf "$pkg" -C "$tmp" --no-same-owner --no-same-permissions \
+        || { log_error "تعذّر فكّ الحزمة (القرص ممتلئ؟) — لم يتغيّر شيء"; exit 1; }
     local src="$tmp/$PREFIX/modules/barq"
     [[ -f "$src/barq_ctl.sh" && -f "$src/install_barq.sh" ]] || { log_error "الحزمة ناقصة: لا modules/barq"; exit 1; }
     elf_x86_64 "$src/bin/barq-engine" || { log_error "ثنائي المحرك في الحزمة ليس ELF x86_64"; exit 1; }
     local ver
     ver=$(tr -cd '0-9A-Za-z.+-' < "$tmp/$PREFIX/VERSION" 2>/dev/null)
     [[ -n "$ver" ]] || ver="?"
-    printf '%s\n' "$ver" > "$src/VERSION"
+    printf '%s\n' "$ver" > "$src/VERSION" || { log_error "تعذّرت كتابة VERSION"; exit 1; }
 
     local prev
     prev=$(installed_version || true)
+    # التبديل: كل خطوة تُفحص. حتى 3.1.0 كان فشل mv (قرص ممتلئ) يواصل إلى حذف
+    # $MOD.old ويطبع نجاحًا — فتختفي الإضافة كلها والمواقع المفعَّلة بلا موديول.
     rm -rf -- "$MOD.new" "$MOD.old"
-    cp -a -- "$src" "$MOD.new"
+    if ! cp -a -- "$src" "$MOD.new"; then
+        rm -rf -- "$MOD.new"; log_error "تعذّر نسخ الإضافة إلى $MOD.new (القرص ممتلئ؟) — لم يتغيّر شيء"; exit 1
+    fi
     chown -R root:root "$MOD.new" 2>/dev/null || true
     find "$MOD.new" -type d -exec chmod 0755 {} +
     find "$MOD.new" -type f -exec chmod 0644 {} +
-    chmod 0755 "$MOD.new"/*.sh "$MOD.new/bin/barq-engine"
-    [[ -d "$MOD" ]] && mv -- "$MOD" "$MOD.old"
-    mv -- "$MOD.new" "$MOD"
+    chmod 0755 "$MOD.new"/*.sh "$MOD.new/bin/barq-engine" \
+        || { rm -rf -- "$MOD.new"; log_error "تعذّر ضبط صلاحيات الإضافة — لم يتغيّر شيء"; exit 1; }
+    if [[ -d "$MOD" ]] && ! mv -- "$MOD" "$MOD.old"; then
+        rm -rf -- "$MOD.new"; log_error "تعذّر نقل الإضافة الحالية جانبًا — لم يتغيّر شيء"; exit 1
+    fi
+    if ! mv -- "$MOD.new" "$MOD"; then
+        [[ -d "$MOD.old" ]] && mv -- "$MOD.old" "$MOD"
+        rm -rf -- "$MOD.new"; log_error "تعذّر وضع الإضافة الجديدة — استُعيدت السابقة"; exit 1
+    fi
     rm -rf -- "$MOD.old"
 
     if [[ -n "$prev" ]]; then
@@ -186,6 +197,7 @@ do_remove() {
         sed -i '\#^exe:/usr/local/bin/barq-engine$#d' "${ROOT}/etc/csf/csf.pignore"
     fi
 
+    rm -f -- "${ROOT}/etc/logrotate.d/barq"
     rm -rf -- "$MOD" "$MOD.new" "$MOD.old"
     log_info "✔ أُزيلت إضافة برق من رعد"
 

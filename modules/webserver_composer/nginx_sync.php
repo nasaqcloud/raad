@@ -463,7 +463,7 @@ function barq_apache_conf(array $secrets): string
 }
 
 /** يحسب قيم auto من موارد السيرفر (SPEC: إعداد تلقائي حسب كل سيرفر). */
-function resolve_auto(array $s, string $cacheDir): array
+function resolve_auto(array $s, string $cacheDir, string $liveHttpConf): array
 {
     $memKb = 0;
     if (preg_match('/^MemTotal:\s+(\d+)/m', (string) @file_get_contents(env('RAAD_MEMINFO', '/proc/meminfo')), $m)) {
@@ -475,12 +475,22 @@ function resolve_auto(array $s, string $cacheDir): array
     $free    = ctype_digit($freeEnv) ? (float) $freeEnv
         : (@disk_free_space(is_dir($cacheDir) ? $cacheDir : '/') ?: 20 * 1024 ** 3);
 
+    // 5% من المساحة الحرة لكل نوع كاش، بين 256MB و4GB
+    $size = (int) min(4096, max(256, floor($free / 1048576 * 0.05)));
+    // المساحة الحرة تتغير كل دقيقة: نُبقي الحجم المطبَّق ما دام الفرق ≤ 10%، وإلا أعادت
+    // المزامنة تحميل Nginx لفرق 1MB. (التقريب وحده لا يكفي: القيمة تتأرجح حول حدّه.)
+    if (preg_match('/^proxy_cache_path .*keys_zone=raad_static:.* max_size=(\d+)m /m', (string) @file_get_contents($liveHttpConf), $m)) {
+        $live = (int) $m[1];
+        if ($live >= 256 && $live <= 4096 && abs($size - $live) * 10 <= $live) {
+            $size = $live;
+        }
+    }
+
     $auto = [
         'client_max_body_mb' => 1024,
         'proxy_timeout_s'    => 300,
         'worker_connections' => min(65535, max(4096, 4096 * $memGb)),
-        // 5% من المساحة الحرة لكل نوع كاش، بين 256MB و4GB
-        'cache_size_mb'      => (int) min(4096, max(256, floor($free / 1048576 * 0.05))),
+        'cache_size_mb'      => $size,
     ];
     foreach ($auto as $k => $v) {
         if (($s[$k] ?? null) === 'auto') {
@@ -1118,7 +1128,10 @@ function proxy_common(array $s, bool $barq = false): string
     $connect = $barq ? '' : "proxy_connect_timeout        10s;\n";
     $barqHdrs = $barq
         ? "# مفتاح الكاش من إعداد رعد لا من Host الخام (SPEC §12): لا تسميم عبر هيدر Host\n"
-            . "proxy_set_header             X-Barq-Host       \$server_name;\n"
+            . "# \$raad_barq_host (map في conf.d/raad-barq.conf): الاسم الذي طلبه الزائر إن كان من\n"
+            . "# أسماء دومين مفعَّل، وإلا \$server_name. \$server_name وحده كان يجمع www والدومين المجرد\n"
+            . "# في مفتاح واحد (301 مخزَّن ← حلقة) ووسوم كاش نسق بـ www لا تطابق شيئًا.\n"
+            . "proxy_set_header             X-Barq-Host       \$raad_barq_host;\n"
             . "# الزائر لا يزوّر إشارة «برق أمامك» ولا امتياز الأجزاء (ADR-007)\n"
             . "proxy_set_header             Barq-Edge         \"\";\n"
             . "proxy_set_header             Barq-Proof        \"\";\n"
@@ -1674,6 +1687,7 @@ function barq_decision(
         'active'         => [],
         'unknown'        => [],
         'rejected'       => [],
+        'dedicated_ip'   => [],
         'blocks'         => [],
         'apache_files'   => [],
         'secret_present' => false,
@@ -1720,6 +1734,13 @@ function barq_decision(
             $d['unknown'][] = $name;
             continue;
         }
+        // المحرك يمرر MISS إلى serve_origin (Apache على mainip) وحده. حساب بـ IP مخصص
+        // يربط Apache الـ vhost بـ IP آخر، فيرد mainip بصفحة cPanel الافتراضية ويخزّنها
+        // برق للزوار. لا كتلة له حتى يدعم المحرك وجهة لكل دومين.
+        if ($vh['ip'] !== $mainIp) {
+            $d['dedicated_ip'][] = $name;
+            continue;
+        }
         // أسماء بحرف بدل تُستبعد: كتلة listen 80 باسم *.x تسرق كل نطاق فرعي
         // لم يُفعَّل له برق — وهذا بالضبط ما يجب ألا يحدث.
         $names = [];
@@ -1735,7 +1756,25 @@ function barq_decision(
         }
         $d['active'][] = $name;
         $ips[$vh['ip']] = true;
-        $d['blocks'][] = ['domain' => $name, 'names' => $names, 'ip' => $vh['ip']];
+        // مجلد userdata في cPanel باسم الـ vhost (ServerName) لا باسم الدومين المفعَّل: دومين
+        // إضافي addon.com يعيش في addon.main.com، وملف في مجلد addon.com لا يقرؤه Apache أبدًا.
+        // وبلا vhost على منفذ HTTPS لا سطر Include لـ ssl فلا يُصدَر ملفه.
+        $hasSsl = false;
+        foreach ($vhosts as $cand) {
+            if ($cand['port'] === $httpsPort && in_array($name, $cand['names'], true)) {
+                $hasSsl = true;
+                break;
+            }
+        }
+        $d['blocks'][] = [
+            'domain' => $name, 'names' => $names, 'ip' => $vh['ip'],
+            'vhost' => str_replace('*', '_wildcard_', $vh['names'][0]), 'ssl' => $hasSsl,
+        ];
+    }
+    if ($d['dedicated_ip'] !== []) {
+        $d['warnings'][] = 'برق: دومينات على IP مخصص غير ' . $mainIp
+            . ' لا يدعمها برق بعد فلم يُصدَر لها شيء (تُخدَم كما كانت): '
+            . implode('، ', $d['dedicated_ip']);
     }
     if ($d['unknown'] !== []) {
         $d['warnings'][] = 'برق: دومينات مفعَّلة لا توجد في إعداد Apache فلم يُصدَر لها شيء: '
@@ -1771,15 +1810,15 @@ function barq_decision(
     // ملفا Apache لكل دومين: std لكتلة 80 و ssl لكتلة 443، بنفس المحتوى.
     $users = userdata_users($userdataFile);
     foreach ($d['blocks'] as $b) {
-        $user = $users[$b['domain']] ?? null;
+        $user = $users[$b['domain']] ?? $users[$b['vhost']] ?? null;
         if ($user === null) {
             $d['warnings'][] = 'برق: لا مستخدم cPanel للدومين ' . $b['domain']
                 . ' في ' . $userdataFile . ' — لم يُصدَر ملف Apache له (لا إبطال بالوسوم)';
             continue;
         }
-        foreach (['std', 'ssl'] as $kind) {
+        foreach ($b['ssl'] ? ['std', 'ssl'] : ['std'] as $kind) {
             $d['apache_files'][] = [
-                'rel'    => "$kind/2_4/$user/{$b['domain']}/barq.conf",
+                'rel'    => "$kind/2_4/$user/{$b['vhost']}/barq.conf",
                 'user'   => $user,
                 'domain' => $b['domain'],
                 'kind'   => $kind,
@@ -1819,6 +1858,17 @@ function barq_servers_conf(array $d, string $forceHttps, bool $ipv6): string
         . "upstream raad_barq {\n"
         . "    server {$d['engine_addr']} max_fails=2 fail_timeout=5s;\n"
         . "    keepalive 16;\n}\n";
+    // اسم الكاش: الاسم المطلوب نفسه إن كان من أسماء دومين مفعَّل (كل اسم مفتاحه ووسومه
+    // الخاصة — يطابق home_url() في كاش نسق)، وإلا اسم الكتلة كما كان. القائمة من
+    // إعداد Apache لا من الزائر: Host مزوَّر لا يصنع مفتاحًا جديدًا.
+    $map = '';
+    foreach ($d['blocks'] as $b) {
+        foreach ($b['names'] as $n) {
+            $map .= "    $n $n;\n";
+        }
+    }
+    $out .= "\n# X-Barq-Host: الاسم المطلوب إن كان مفعَّلًا لبرق، وإلا \$server_name\n"
+        . "map \$host \$raad_barq_host {\n    default \$server_name;\n$map}\n";
     $listen6 = $ipv6 ? "    listen [::]:80;\n" : '';
     foreach ($d['blocks'] as $b) {
         $names = implode(' ', $b['names']);
@@ -1835,12 +1885,12 @@ function barq_servers_conf(array $d, string $forceHttps, bool $ipv6): string
 
 function generate(array $argv): void
 {
-    global $INSTALL_DIR, $HTTPD_CONF, $CPANEL_CFG, $MAINIP_FILE, $HOST_PEMS, $SSL_DIR, $CACHE_DIR, $NGINX_VER, $HAS_IPV6,
+    global $INSTALL_DIR, $HTTPD_CONF, $CPANEL_CFG, $MAINIP_FILE, $HOST_PEMS, $SSL_DIR, $CACHE_DIR, $NGINX_DIR, $NGINX_VER, $HAS_IPV6,
            $USERDATA, $EMPTY_ROOT, $METRICS_DB, $BOT_CONF, $BARQ_YAML, $BARQ_PREV_FILE, $CP_USERDATA_DIR, $EA4_PHP_CONF,
            $HOST_CACHE_FILE, $warnings;
     $staging = $argv[2] ?? fail('usage: nginx_sync.php generate <staging_dir>');
 
-    $s = resolve_auto(load_settings($INSTALL_DIR, $warnings), $CACHE_DIR);
+    $s = resolve_auto(load_settings($INSTALL_DIR, $warnings), $CACHE_DIR, "$NGINX_DIR/raad/http.conf");
     $bot = bot_decision($s, $BOT_CONF, $METRICS_DB);
     // المدير طلب الحظر (صراحةً أو عبر فئة مُفعّلة) ولم نستطع إدراجه ← تحذير ظاهر في الواجهة،
     // لا صمت: «أظن أن موقعي محمي» هو نفسه العطب الذي نُصلحه

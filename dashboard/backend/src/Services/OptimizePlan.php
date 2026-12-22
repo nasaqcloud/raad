@@ -284,7 +284,7 @@ final class OptimizePlan
                 ? Lang::t('PHP لا يعيد ترجمة الكود في كل طلب، والصفحات العامة تُخدم من كاش Nginx بلا PHP ولا قاعدة بيانات. صفحات المسجّلين والسلة والدفع مستثناة.')
                 : Lang::t('PHP لا يعيد ترجمة الكود في كل طلب. كاش الصفحات يحتاج Nginx، وهو غير متاح هنا.'),
             'reload', true, [['set_cache_level', [$target], Lang::t('تطبيق مستوى الكاش: {0}', $target)]],
-            Lang::t('الكاش ← اختر مستوى آخر، أو من سجل التغييرات'), ['cache_level' => $target])];
+            Lang::t('الكاش ← اختر المستوى السابق'), ['cache_level' => $target])];
     }
 
     /** @return list<array<string, mixed>> */
@@ -310,7 +310,7 @@ final class OptimizePlan
             Lang::t('حجب دوال PHP الخطرة على كل إصدارات PHP ({0})، منع تعديل الملفات من لوحة ووردبريس، وتحصين Nginx. غير مختار افتراضياً: إضافات النسخ الاحتياطي وضغط الصور وWP-CLI قد تحتاج proc_open أو exec — اختره إن كنت تعرف أن مواقعك لا تحتاجها.', implode(', ', SecurityBaseline::LEVEL_FUNCS[$level])),
             'reload', false,
             [['apply_baseline', SecurityBaseline::args('apply', $level, $items), Lang::t('التحصين الأساسي')]],
-            Lang::t('الحماية ← الحماية الأساسية، أو من سجل التغييرات (كل ملف له نسخة احتياطية)'),
+            Lang::t('الحماية ← الحماية الأساسية (كل ملف له نسخة احتياطية)'),
             ['security_baseline_level' => $level, 'security_baseline_items' => implode(',', $items)])];
     }
 

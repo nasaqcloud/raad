@@ -203,7 +203,7 @@ async function loadChangeLog() {
                 }</td>
                 <td>${entry.can_rollback
                     ? `<button class="btn btn-ghost btn-sm" onclick="window._rollback(${rollbackId})">${t('تراجع')}</button>`
-                    : '—'
+                    : `<span title="${escapeHtml(entry.rollback_note || '')}">—</span>`
                 }</td>
             </tr>`;
         }).join('');
@@ -213,12 +213,14 @@ async function loadChangeLog() {
 }
 
 window._rollback = async (id) => {
-    const confirmed = await showConfirm(t('تراجع عن التغيير'), t('سيتم استعادة الإعداد السابق باستخدام النسخة الاحتياطية المحفوظة.'));
+    const confirmed = await showConfirm(t('تراجع عن التغيير'), t('ستُستعاد الملفات التي عدّلها هذا الإجراء وتُحذف التي أنشأها. إن فشل اختبار الإعداد لا يتغيّر شيء.'));
     if (!confirmed) return;
 
     try {
-        await API.rollback(id);
-        showToast(t('تم التراجع عن التغيير بنجاح'), 'success');
+        const res = await API.rollback(id);
+        const notes = res?.notes || [];
+        // ما لم يُعَد يظهر للمدير بدل «نجح» مطلقة
+        showToast([t('تم التراجع عن التغيير بنجاح'), ...notes].join(' · '), notes.length ? 'warn' : 'success');
         loadChangeLog();
     } catch (err) {
         showToast(t('فشل التراجع: {0}', err.message), 'error');

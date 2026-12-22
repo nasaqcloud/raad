@@ -32,7 +32,7 @@ curl -sSL https://nasaqcloud.com/downloads/raad/raad.sh | bash
 - **تبويب الصيانة:** انتهاء شهادات SSL وAutoSSL بضغطة، تحليل سجلات الوصول (IPs، 404/5xx، البوتات، تخمين wp-login)، طابور Exim، تنظيف قرص آمن، ضبط sysctl مع تراجع، ومحرر قواعد Nginx يمر عبر `nginx -t` قبل الحفظ.
 - **PHP:** تشخيص لكل دومين مع OPcache وslowlog وبروفايلات ضبط. رعد لا يفعّل PHP-FPM لأي دومين من تلقاء نفسه.
 - **الحماية والمراقبة:** ModSecurity، Fail2ban بفلاتر ووردبريس، حماية من البوتات وزواحف الذكاء الاصطناعي، ومراقبة حية مع تنبيهات بالبريد أو Telegram.
-- **كل تغيير قابل للتراجع:** لقطة قبل كل تعديل، وسجل تغييرات بزر «تراجع».
+- **تراجع آمن:** لقطة قبل كل تعديل، وزر «تراجع» في سجل التغييرات لملفات الإعداد. يختبر الإعداد قبل تطبيقه، ويخبرك بما لا يعيده.
 - **سطر أوامر:** `raad help` يعرض `status` و`doctor` و`purge` و`cache` و`migrate` و`wp` و`update` و`uninstall`.
 
 ### المتطلبات
@@ -148,7 +148,7 @@ Product page: <https://nasaqcloud.com/raad/>
 - **Maintenance tab:** SSL expiry and one-click AutoSSL, access-log analysis (IPs, 404/5xx, bots, wp-login guessing), the Exim queue, safe disk cleanup, sysctl tuning with undo, and a Nginx rules editor that runs `nginx -t` before saving.
 - **PHP:** per-domain diagnostics with OPcache and slowlog, and tuning profiles. Raad never turns on PHP-FPM for a domain by itself.
 - **Security and monitoring:** ModSecurity, Fail2ban with WordPress filters, bad-bot and AI-crawler protection, and live monitoring with email or Telegram alerts.
-- **Every change can be undone:** a snapshot before every change and a change log with an Undo button.
+- **Safe undo:** a snapshot before every change, and an Undo button in the change log for configuration files. It tests the configuration before applying it and tells you what it does not revert.
 - **Command line:** `raad help` lists `status`, `doctor`, `purge`, `cache`, `migrate`, `wp`, `update` and `uninstall`.
 
 ### Requirements

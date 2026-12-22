@@ -17,6 +17,9 @@ NGINX_WAS_ACTIVE=0
 service_running nginx && NGINX_WAS_ACTIVE=1
 APACHE_WAS_ACTIVE=0
 service_running httpd && APACHE_WAS_ACTIVE=1
+SYNC="$(cd "$(dirname "$0")" && pwd)/nginx_sync.sh"
+PATTERN_FILE="${RAAD_INSTALL_DIR}/data/current_pattern"
+OLD_PATTERN=$(cat "$PATTERN_FILE" 2>/dev/null || true)
 
 rollback_all() {
     log_warn "جارٍ التراجع..."
@@ -27,6 +30,18 @@ rollback_all() {
         # كان Apache متوقفاً (نمط nginx_only) — نُعيده كما كان كي لا يخطف 80/443 من Nginx
         apache_service_disable
     fi
+    # disable أعلاه حذف raad.conf والـ cron: بدون إعادتهما يعمل Nginx على 80/443 بلا أي موقع.
+    # enable يولّد من httpd.conf، فمكانه بعد عودة منافذ Apache وقبل تشغيل Nginx.
+    if [[ "$OLD_PATTERN" == "nginx_apache" ]] && ! "$SYNC" enable; then
+        log_error "تعذّرت إعادة إعداد Nginx — يبقى Apache على 80/443 كي لا تتوقف المواقع"
+        if cpanel_set_apache_ports "0.0.0.0:80" "0.0.0.0:443" && apache_restart; then
+            "$SYNC" disable || true
+            echo "apache_only" > "$PATTERN_FILE"
+        else
+            log_error "فشل إرجاع Apache إلى 80/443 — تدخل يدوي مطلوب فورًا"
+        fi
+        return 0
+    fi
     if [[ $NGINX_WAS_ACTIVE -eq 1 ]]; then
         systemctl enable nginx 2>/dev/null || true
         systemctl start nginx 2>/dev/null || log_error "فشل إعادة تشغيل Nginx بعد التراجع"
@@ -34,7 +49,7 @@ rollback_all() {
 }
 
 # إيقاف مزامنة نمط nginx_apache (cron، إعداد raad.conf، مراقبة chkservd، CSF)
-"$(dirname "$0")/nginx_sync.sh" disable || log_warn "تعذّر تعطيل مزامنة Nginx بالكامل"
+"$SYNC" disable || log_warn "تعذّر تعطيل مزامنة Nginx بالكامل"
 
 # وقف Nginx إن كان يعمل (يحرّر 80/443 قبل أن يعود إليها Apache)
 systemctl stop nginx 2>/dev/null || true
@@ -53,5 +68,5 @@ apache_restart || { log_error "فشل restart Apache"; rollback_all; exit 1; }
 
 verify_all_domains || { rollback_all; exit 1; }
 
-echo "apache_only" > "${RAAD_INSTALL_DIR}/data/current_pattern"
+echo "apache_only" > "$PATTERN_FILE"
 log_info "✔ نمط Apache Only طُبِّق بنجاح"

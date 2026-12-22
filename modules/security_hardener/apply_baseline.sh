@@ -43,7 +43,10 @@ PATTERN_FILE="${RAAD_PATTERN_FILE:-${RAAD_INSTALL_DIR}/data/current_pattern}"
 NGINX_SYNC="${RAAD_NGINX_SYNC:-${RAAD_INSTALL_DIR}/modules/webserver_composer/nginx_sync.sh}"
 DISABLE_FUNCS="${RAAD_DISABLE_FUNCTIONS_SH:-$(dirname "$0")/apply_disable_functions.sh}"
 EA_REBUILD="${RAAD_EA_REBUILD:-/scripts/rebuildhttpdconf}"
-APACHE_CONFTEST="${RAAD_APACHE_CONFTEST:-}"
+# حتى 3.1.0 كان الافتراضي فارغًا فيُتخطّى configtest دائمًا، ولا reload بعد rebuildhttpdconf
+# فتظهر «مُطبَّق» وقواعد Apache لا تسري. RAAD_APACHE_CONFTEST="" صراحةً يعطّله (اختبارات).
+APACHE_CONFTEST="${RAAD_APACHE_CONFTEST-/usr/sbin/apachectl configtest}"
+HTTPD_RELOAD="${RAAD_HTTPD_RELOAD:-/scripts/restartsrv_httpd --graceful}"
 PHP_BIN="${RAAD_PHP_BIN:-}"
 
 ALL_ITEMS=(disable_functions wp_config wp_config_file_mods nginx_hardening block_xmlrpc block_user_enumeration apache_hardening)
@@ -230,63 +233,95 @@ wp_config_write() {
     fi
 }
 
+# wp_config_read <user> <cfg> <out> — يقرأ الملف **بهوية صاحب الموقع** إلى ملف مؤقت لـ root.
+# root كان يفحص الرابط والمالك ثم يفتح المسار مرة أخرى: مستخدم يبدّل ملفه برابط بين الخطوتين
+# يحصل على محتوى /etc/shadow داخل ملفه. بهويته لا يصل إلا لما يقرؤه أصلًا. المهلة لـ FIFO.
+WP_CONFIG_MAX=1048576
+as_site_user() {
+    local user="$1"; shift
+    if [[ $EUID -eq 0 ]]; then
+        id -u "$user" >/dev/null 2>&1 && command -v runuser >/dev/null 2>&1 || return 1
+        runuser -u "$user" -- "$@"
+    else
+        "$@"
+    fi
+}
+wp_config_read() {
+    local size
+    as_site_user "$1" timeout 10 head -c $(( WP_CONFIG_MAX + 1 )) -- "$2" > "$3" 2>/dev/null || return 1
+    size=$(stat -c %s "$3")
+    (( size > 0 && size <= WP_CONFIG_MAX ))
+}
+
+# نسخة احتياطية من المحتوى المقروء (لا من المسار)، بنفس عقد backup_file مع الواجهة
+wp_config_backup() {
+    local content="$1" cfg="$2" dest
+    mkdir -p "$RAAD_SNAPSHOTS_DIR"
+    dest=$(umask 077; mktemp "${RAAD_SNAPSHOTS_DIR}/wp-config.php.$(date +%s).XXXXXX.bak") || return 1
+    cat "$content" > "$dest" || { rm -f "$dest"; return 1; }
+    log_info "Backup: $cfg → $dest" >&2
+    echo "@@RAAD_BACKUP@@ ${dest} ${cfg}" >&2
+    echo "$dest"
+}
+
 do_wp_config() {
     local want_mods=0
     has_item wp_config_file_mods && want_mods=1
     local n_sites=0 n_need=0 n_done=0 n_fail=0 detail=""
-    local dom user docroot cfg
+    local dom user docroot cfg orig=""
 
     while IFS=$'\t' read -r dom user docroot cfg; do
         [[ -n "${cfg:-}" ]] || continue
         n_sites=$(( n_sites + 1 ))
+        [[ -n "$orig" ]] || orig=$(umask 077; mktemp "${TMPDIR:-/tmp}/raad-wpcfg.XXXXXX") || return 1
+        # رابط رمزي أو ملف لا يملكه الحساب: لا يُعدَّل. القراءة نفسها بهوية الحساب، فالفحص
+        # هنا للرسالة الواضحة لا للحماية.
+        local readable=1
+        [[ ! -L "$cfg" && -f "$cfg" && "$(stat -c %U "$cfg" 2>/dev/null)" == "$user" ]] || readable=0
+        [[ $readable -eq 1 ]] && { wp_config_read "$user" "$cfg" "$orig" || readable=0; }
         local need=0
-        wp_has_define "$cfg" DISALLOW_FILE_EDIT || need=1
-        if [[ "$want_mods" == 1 ]]; then
-            wp_has_define "$cfg" DISALLOW_FILE_MODS || need=1
+        if [[ $readable -eq 0 ]]; then
+            need=1
+        else
+            wp_has_define "$orig" DISALLOW_FILE_EDIT || need=1
+            if [[ "$want_mods" == 1 ]]; then
+                wp_has_define "$orig" DISALLOW_FILE_MODS || need=1
+            fi
         fi
         [[ "$need" == 0 ]] && continue
         n_need=$(( n_need + 1 ))
         detail="${detail}${detail:+، }${dom}"
         [[ "$MODE" == report ]] && continue
-
-        # wp-config.php ملك صاحب الموقع ومجلده: نحن root، فلا نتبع وصلة رمزية ولا نكتب
-        # ملفًا لا يملكه الحساب (وصلة إلى /etc/shadow كانت تُكتب بصلاحية root).
-        if [[ -L "$cfg" || ! -f "$cfg" ]]; then
-            log_warn "${dom}: wp-config.php وصلة رمزية أو ليس ملفًا عاديًا — تخطٍّ"
+        if [[ $readable -eq 0 ]]; then
+            log_warn "${dom}: wp-config.php رابط رمزي أو لا يملكه الحساب ${user} أو تتعذّر قراءته — تخطٍّ"
             n_fail=$(( n_fail + 1 ))
             continue
         fi
-        if [[ "$(stat -c %U "$cfg" 2>/dev/null)" != "$user" ]]; then
-            log_warn "${dom}: wp-config.php لا يملكه الحساب ${user} — تخطٍّ"
-            n_fail=$(( n_fail + 1 ))
-            continue
-        fi
-        local bak; bak=$(backup_file "$cfg") || { n_fail=$(( n_fail + 1 )); continue; }
-        # النسخة الجديدة تُبنى في ملف مؤقت خاص بـ root (0600) **خارج** مجلد الموقع:
+        # النسخة الجديدة تُبنى وتُفحص صياغتها في ملف مؤقت خاص بـ root (0600) **خارج** مجلد الموقع:
         # ملف بجانب wp-config.php باسم .raad.<pid> كان يُقرأ من المتصفح نصًا بكلمة مرور القاعدة.
-        local tmp blkf
+        local bak tmp blkf php ok=0
+        bak=$(wp_config_backup "$orig" "$cfg") || { n_fail=$(( n_fail + 1 )); continue; }
         tmp=$(umask 077; mktemp "${TMPDIR:-/tmp}/raad-wpcfg.XXXXXX") || { n_fail=$(( n_fail + 1 )); continue; }
         blkf=$(umask 077; mktemp "${TMPDIR:-/tmp}/raad-wpblk.XXXXXX") || { rm -f "$tmp"; n_fail=$(( n_fail + 1 )); continue; }
+        php=$(php_bin || true)
         if wp_block "$want_mods" > "$blkf" \
-           && awk -v b="$RAAD_WP_BEGIN" -v e="$RAAD_WP_END" -f "$WP_BLOCK_AWK" "$blkf" "$cfg" > "$tmp" 2>/dev/null \
-           && [[ -s "$tmp" ]] \
-           && wp_config_write "$user" "$tmp" "$cfg"; then
-            rm -f "$tmp" "$blkf"
-            # تحقق فوري: صياغة PHP سليمة وإلا استعادة
-            local php; php=$(php_bin || true)
-            if [[ -n "$php" ]] && ! "$php" -l "$cfg" >/dev/null 2>&1; then
-                wp_config_write "$user" "$bak" "$cfg" || true
-                log_error "${dom}: wp-config.php بعد التعديل غير سليم صياغياً — استُعيدت النسخة"
-                n_fail=$(( n_fail + 1 ))
+           && awk -v b="$RAAD_WP_BEGIN" -v e="$RAAD_WP_END" -f "$WP_BLOCK_AWK" "$blkf" "$orig" > "$tmp" 2>/dev/null \
+           && [[ -s "$tmp" ]]; then
+            if [[ -n "$php" ]] && ! "$php" -l "$tmp" >/dev/null 2>&1; then
+                log_error "${dom}: wp-config.php بعد التعديل غير سليم صياغياً — لم يُكتب شيء"
+            elif wp_config_write "$user" "$tmp" "$cfg" \
+                 && wp_config_read "$user" "$cfg" "$blkf" && cmp -s "$tmp" "$blkf"; then
+                ok=1
             else
-                n_done=$(( n_done + 1 ))
+                # كتابة ناقصة (حصة القرص ممتلئة مثلًا): المحتوى الأصلي يعود
+                wp_config_write "$user" "$bak" "$cfg" || true
+                log_error "${dom}: لم تكتمل كتابة wp-config.php — استُعيدت النسخة"
             fi
-        else
-            rm -f "$tmp" "$blkf"
-            [[ -n "${bak:-}" ]] && wp_config_write "$user" "$bak" "$cfg" || true
-            n_fail=$(( n_fail + 1 ))
         fi
+        rm -f "$tmp" "$blkf"
+        if [[ $ok -eq 1 ]]; then n_done=$(( n_done + 1 )); else n_fail=$(( n_fail + 1 )); fi
     done < <(wp_sites)
+    [[ -n "$orig" ]] && rm -f "$orig"
 
     local key="wp_config"
     if [[ "$n_sites" -eq 0 ]]; then
@@ -385,7 +420,31 @@ apache_block() {
 APACHE
 }
 
+# استعادة ملفات هذا البند وحده: restore_tracked_files تستعيد كل ما تتبّعته الجلسة،
+# فكان فشل Apache يُرجع ملفات wp-config وwebserver.json لبنود نجحت قبله.
+restore_tracked_from() {
+    local from="$1" i entry bak f
+    for (( i=${#RAAD_TRACKED_FILES[@]}-1; i>=from; i-- )); do
+        entry="${RAAD_TRACKED_FILES[$i]}"; bak="${entry%%|*}"; f="${entry#*|}"
+        if [[ -n "$bak" ]]; then
+            restore_specific_backup "$bak" "$f" || log_error "فشل استعادة $f"
+        else
+            rm -f "$f"
+        fi
+    done
+    RAAD_TRACKED_FILES=("${RAAD_TRACKED_FILES[@]:0:from}")
+}
+
+# بعد الاستعادة: httpd.conf بُني على ملفات أُزيلت الآن — نعيد بناءه كي يطابق القرص
+apache_rollback() {
+    restore_tracked_from "$1"
+    if [[ -x "$EA_REBUILD" ]]; then
+        "$EA_REBUILD" >&2 || log_error "فشل ${EA_REBUILD} بعد الاستعادة — راجع httpd.conf يدويًا"
+    fi
+}
+
 do_apache_hardening() {
+    local track_from=${#RAAD_TRACKED_FILES[@]}
     if nginx_pattern_active; then
         item apache_hardening skipped 0 "نمط Nginx أمام Apache مفعَّل — بنود التحصين تأتي من مولّد Nginx لا من Apache"
         return 0
@@ -432,26 +491,41 @@ do_apache_hardening() {
     if [[ -x "$EA_REBUILD" ]]; then
         if ! "$EA_REBUILD" >&2; then
             log_error "فشل ${EA_REBUILD} — استعادة ملفات include"
-            restore_tracked_files
+            apache_rollback "$track_from"
             item apache_hardening failed 0 "فشل إعادة بناء httpd.conf — تُرِك الإعداد كما كان"
             return 1
         fi
     else
         log_warn "${EA_REBUILD} غير موجود — ملفات include كُتبت ولن تسري حتى إعادة بناء httpd.conf"
+        item apache_hardening failed "$n_done" "كُتب ${n_done} ملف include ولم يسرِ: ${EA_REBUILD} غير موجود"
+        return 1
     fi
-    if [[ -n "$APACHE_CONFTEST" ]]; then
+    local conftest_bin="${APACHE_CONFTEST%% *}"
+    if [[ -n "$APACHE_CONFTEST" && -x "$conftest_bin" ]]; then
+        # shellcheck disable=SC2086 # الأمر ووسيطه في متغيّر واحد عمدًا
         if ! $APACHE_CONFTEST >&2; then
             log_error "اختبار صياغة Apache فشل — استعادة ملفات include"
-            restore_tracked_files
+            apache_rollback "$track_from"
             item apache_hardening failed 0 "اختبار صياغة Apache فشل — تُرِك الإعداد كما كان"
             return 1
         fi
+    elif [[ -n "$APACHE_CONFTEST" ]]; then
+        log_warn "أداة اختبار صياغة Apache غير موجودة (${conftest_bin}) — تُخطّي configtest"
+    fi
+    # بلا reload لا يسري شيء: rebuildhttpdconf يكتب httpd.conf فقط
+    # shellcheck disable=SC2086
+    if ! $HTTPD_RELOAD >&2; then
+        log_error "فشل إعادة تحميل Apache (${HTTPD_RELOAD}) — استعادة ملفات include"
+        apache_rollback "$track_from"
+        $HTTPD_RELOAD >&2 || true
+        item apache_hardening failed 0 "فشل إعادة تحميل Apache — تُرِك الإعداد كما كان"
+        return 1
     fi
     if [[ "$n_fail" -gt 0 ]]; then
         item apache_hardening failed "$n_done" "كُتب ${n_done} وفشل ${n_fail}"
         return 1
     fi
-    item apache_hardening changed "$n_done" "كُتب ${n_done} ملف include: ${detail}"
+    item apache_hardening changed "$n_done" "كُتب ${n_done} ملف include وأُعيد تحميل Apache: ${detail}"
 }
 
 # ── التشغيل ───────────────────────────────────────────────────────────────────

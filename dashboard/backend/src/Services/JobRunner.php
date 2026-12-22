@@ -461,8 +461,9 @@ class JobRunner
             if (is_file($logFile)) {
                 $lines  = file($logFile, FILE_IGNORE_NEW_LINES) ?: [];
                 $parsed = CommandRunner::parseBackupMarkers($lines);
-                if ($parsed['backups'] !== []) {
-                    [$snapshotPath, $originalPath] = CommandRunner::encodeSnapshots($parsed['backups']);
+                $backups = CommandRunner::finalizeBackups($parsed['backups']);
+                if ($backups !== []) {
+                    [$snapshotPath, $originalPath] = CommandRunner::encodeSnapshots($backups);
                     $changeLogId = (int) ($current['change_log_id'] ?? 0);
                     if ($changeLogId > 0) {
                         $this->db->setChangeSnapshot($changeLogId, $snapshotPath, $originalPath);

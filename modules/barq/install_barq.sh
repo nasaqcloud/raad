@@ -38,6 +38,9 @@ while [[ $# -gt 0 ]]; do
 done
 
 require_root
+# الإضافة تحتاج دوال common.sh من رعد 3.1.1: بدونها يُكتب عنوان Redis فارغًا ولا يقلع المحرك
+declare -F barq_redis_url barq_sync_redis_url >/dev/null \
+    || { log_error "هذا الإصدار من برق يحتاج رعد 3.1.1 أو أحدث — حدّث رعد أولًا: raad update"; exit 1; }
 
 apache_http_port() {
     local p
@@ -131,6 +134,15 @@ read_admin_token() {
     sed -n 's/^\s*admin_token:\s*"\?\([^"#[:space:]]*\)"\?.*$/\1/p' "$BARQ_YAML" 2>/dev/null | head -1
 }
 
+# كوكيز تتخطى الكاش (مطابقة بادئة، حساسة لحالة الأحرف). ووردبريس وWooCommerce أولًا، ثم جلسات
+# التطبيقات الأخرى على الاستضافة المشتركة (نفس قائمة كاش Nginx في رعد — nginx_sync.php): برق
+# يُفعَّل لدومين كامل، والدومين قد يحمل متجرًا أو عضويات أو تطبيقًا غير ووردبريس لا يرسل
+# Set-Cookie في كل صفحة. الخطأ هنا في اتجاه «لا كاش» أسلم من صفحة شخصية تُخدَم لغير صاحبها.
+BYPASS_COOKIES=(wordpress_logged_in_ wordpress_sec_ wp-postpass_ comment_author_ woocommerce_
+    wp_woocommerce_session_ wp_edd_session_ edd_items_in_cart PHPSESSID SESS SSESS laravel_session
+    joomla_ PrestaShop- sid_customer_ sid_admin_ adminhtml private_content_version NO_CACHE external_no_cache)
+BYPASS_COOKIES_YAML="[$(IFS=,; echo "${BYPASS_COOKIES[*]}" | sed 's/,/, /g')]"
+
 if [[ ! -f "$BARQ_YAML" ]]; then
     SECRET="$(gen_secret)"
     ADMIN_TOKEN="$(gen_secret)"
@@ -150,7 +162,7 @@ engine:
 
 store:
   backend: redisfs
-  redis: redis://127.0.0.1:6379/0
+  redis: "$(barq_redis_url)"
   body_dir: $BARQ_CACHE
   max_body_mb: 5
   max_total_gb: 20
@@ -158,8 +170,9 @@ store:
 
 key:
   ignore_query: [utm_source, utm_medium, utm_campaign, utm_term, utm_content, fbclid, gclid, ref]
-  vary_by: []
-  bypass_cookies: [wordpress_logged_in_, wp-postpass_, comment_author_, woocommerce_]
+  # device يطابق wp_is_mobile(): قوالب كثيرة تولّد صفحة مختلفة للجوال، فلكلٍّ نسخته
+  vary_by: [device]
+  bypass_cookies: $BYPASS_COOKIES_YAML
   max_new_per_minute: 100000
 
 defaults:
@@ -245,6 +258,37 @@ else
         log_info "برق: وُلِّد توكن الإدارة في $BARQ_YAML (لإضافة كاش نسق اقرأه بـ: grep admin_token $BARQ_YAML)"
     fi
 
+    # ترقية bypass_cookies المضمَّنة القديمة: كل كوكي ناقص من BYPASS_COOKIES يُضاف ولا يُحذف شيء
+    # أضافه المدير. (حتى 3.1.0 كانت جلسة WooCommerce وجلسات التطبيقات الأخرى تمر إلى الكاش.)
+    if grep -qE '^\s*bypass_cookies:\s*\[.*\]\s*$' "$BARQ_YAML"; then
+        cur_line="$(grep -m1 -E '^\s*bypass_cookies:' "$BARQ_YAML")"
+        missing=()
+        for c in "${BYPASS_COOKIES[@]}"; do
+            grep -qE "[[,[:space:]]${c}[],[:space:]]" <<< "$cur_line" || missing+=("$c")
+        done
+        if [[ ${#missing[@]} -gt 0 ]]; then
+            add="$(IFS=,; echo "${missing[*]}" | sed 's/,/, /g')"
+            backup_file "$BARQ_YAML" >/dev/null
+            if grep -qE '^\s*bypass_cookies:\s*\[\s*\]\s*$' "$BARQ_YAML"; then
+                sed -i -E "s/^([[:space:]]*bypass_cookies:[[:space:]]*)\[[[:space:]]*\][[:space:]]*$/\1[${add}]/" "$BARQ_YAML"
+            else
+                sed -i -E "s/^([[:space:]]*bypass_cookies:[[:space:]]*\[.*[^[:space:]])[[:space:]]*\][[:space:]]*$/\1, ${add}]/" "$BARQ_YAML"
+            fi
+            CHANGED=1
+            log_info "برق: أُضيفت كوكيز تتخطى الكاش إلى $BARQ_YAML: ${add}"
+        fi
+    fi
+
+    # نسخة الجوال: vary_by: [] هو ما كتبه رعد حتى 3.1.0 — نرقّيه إلى [device]. قيمة غيّرها
+    # المدير بنفسه (فيها أي بُعد) لا تُمَس.
+    # المسافتان بالضبط = key.vary_by؛ vary_by داخل قاعدة (أعمق) قرار آخر لا يُمَس
+    if grep -qE '^  vary_by:[[:space:]]*\[[[:space:]]*\][[:space:]]*$' "$BARQ_YAML"; then
+        backup_file "$BARQ_YAML" >/dev/null
+        sed -i -E 's/^  vary_by:[[:space:]]*\[[[:space:]]*\][[:space:]]*$/  vary_by: [device]/' "$BARQ_YAML"
+        CHANGED=1
+        log_info "برق: نسخة مستقلة للجوال (vary_by: [device]) في $BARQ_YAML — قوالب كثيرة تولّد صفحة مختلفة له"
+    fi
+
     # إصلاح هروب Regex غير الصالح داخل علامات التنصيص المزدوجة في barq.yaml (عيب <=v2.9.0: \. أو \?)
     if grep -qE '^\s*-\s*match:\s*\{\s*path:\s*"[^"'\'']*\\[.?!][^"'\'']*"\s*\}' "$BARQ_YAML"; then
         backup_file "$BARQ_YAML" >/dev/null
@@ -252,6 +296,14 @@ else
         CHANGED=1
         log_info "برق: أُصلح اقتباس تعابير Regex النمطية (YAML single-quotes) في $BARQ_YAML"
     fi
+fi
+# Redis: قاعدة برق المستقلة وكلمة المرور الحالية (الترقية من /0 تبدأ بفهرس فارغ — الكاش يُبنى من جديد)
+if barq_sync_redis_url "$BARQ_YAML"; then
+    CHANGED=1
+    log_info "برق: حُدِّث عنوان Redis في $BARQ_YAML (قاعدة ${BARQ_REDIS_DB} مستقلة عن كاش ووردبريس)"
+fi
+if [[ -z "$(raad_redis_password 2>/dev/null || true)" ]]; then
+    log_warn "برق: Redis بلا كلمة مرور (requirepass) — أي حساب على السيرفر يستطيع الوصول إلى 127.0.0.1:6379. فعّل Redis من رعد (configure_redis.sh) ليُضبط ويتحدث barq.yaml تلقائيًا"
 fi
 chown root:barq "$BARQ_YAML"; chmod 0640 "$BARQ_YAML"
 
@@ -330,7 +382,10 @@ if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
     for _attempt in $(seq 1 12); do
         if systemctl is-active --quiet barq-engine 2>/dev/null 9>&-; then
             if command -v curl >/dev/null 2>&1; then
-                if curl -fsS --max-time 2 "http://${ADMIN_ADDR}/health" >/dev/null 2>&1; then
+                # /health يعيد 200 حتى مع {"status":"degraded","store":"down"} (Redis مرفوض
+                # بـ NOAUTH مثلًا): الحكم على الجسم لا على رمز HTTP
+                HEALTH_BODY="$(curl -fsS --max-time 2 "http://${ADMIN_ADDR}/health" 2>/dev/null || true)"
+                if grep -q '"status":"ok"' <<< "$HEALTH_BODY"; then
                     HEALTH_OK=1
                     break
                 fi
@@ -343,7 +398,8 @@ if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
     done
 
     if [[ $HEALTH_OK -ne 1 ]]; then
-        log_error "❌ فشل التحقق من صحة محرك برق (barq-engine غير نشط أو /health على ${ADMIN_ADDR} لا يستجيب)"
+        log_error "❌ فشل التحقق من صحة محرك برق (barq-engine غير نشط أو /health على ${ADMIN_ADDR} لا يعيد \"status\":\"ok\")"
+        [[ -n "${HEALTH_BODY:-}" ]] && log_error "رد /health: ${HEALTH_BODY} — store:down يعني أن Redis غير متاح أو يرفض كلمة المرور"
         systemctl status barq-engine --no-pager -l 2>&1 | tail -n 15 || true
         if [[ -s "$BARQ_LOGS/engine.log" ]]; then
             echo "--- $BARQ_LOGS/engine.log (آخر 15 سطراً) ---"
@@ -353,7 +409,27 @@ if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
     fi
 fi
 
-# ── 6) مراقبة cPanel واستثناء CSF (كما يفعل رعد مع nginx) ──────────────────
+# ── 6) تدوير السجلات: access.log يأخذ سطرًا لكل طلب فيكبر بلا حد ──────────────
+# copytruncate: المحرك وsystemd يكتبان بـ append بلا إعادة فتح للملف.
+if [[ -d /etc/logrotate.d ]]; then
+    cat > /etc/logrotate.d/barq <<ROT
+# يكتبه رعد (modules/barq/install_barq.sh)
+$BARQ_LOGS/*.log {
+    daily
+    rotate 14
+    maxsize 200M
+    missingok
+    notifempty
+    compress
+    delaycompress
+    copytruncate
+    su barq barq
+}
+ROT
+    chmod 0644 /etc/logrotate.d/barq
+fi
+
+# ── 7) مراقبة cPanel واستثناء CSF (كما يفعل رعد مع nginx) ──────────────────
 if [[ -f /etc/chkserv.d/chkservd.conf ]]; then
     echo 'service[barq-engine]=x,x,x,systemctl restart barq-engine,barq-engine,barq' > /etc/chkserv.d/barq-engine
     grep -q '^barq-engine:1' /etc/chkserv.d/chkservd.conf 2>/dev/null || echo 'barq-engine:1' >> /etc/chkserv.d/chkservd.conf

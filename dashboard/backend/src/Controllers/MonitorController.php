@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Raad\Controllers;
 
+use Raad\Services\ChangeUndo;
 use Raad\Services\DB;
 use Raad\Models\MetricSample;
 
@@ -100,12 +101,17 @@ class MonitorController
         // clamp إلى [1, 200] — limit=-1 في SQLite يعني "بلا حد"
         $limit = max(1, min((int) ($request['limit'] ?? 50), 200));
 
-        return array_map(static function (array $row): array {
+        $undo = new ChangeUndo();
+        return array_map(static function (array $row) use ($undo): array {
             $row['rolled_back'] = (bool) $row['rolled_back'];
-            // الواجهة تُظهر زر التراجع فقط إن وُجدت نسخة احتياطية فعلية
+            // الواجهة تُظهر زر التراجع فقط إن كان التراجع ممكناً فعلاً، وإلا فالسبب عند المرور على «—»
             $row['can_rollback'] = !$row['rolled_back']
                 && ($row['applied_by'] ?? '') !== 'auto_tuner'
                 && trim((string) ($row['snapshot_path'] ?? '')) !== '';
+            if ($row['can_rollback'] && ($why = $undo->blockReason($row)) !== null) {
+                $row['can_rollback']  = false;
+                $row['rollback_note'] = $why;
+            }
             return $row;
         }, $this->db->getChangeLog($limit));
     }

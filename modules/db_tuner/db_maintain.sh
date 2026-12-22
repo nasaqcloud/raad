@@ -21,6 +21,7 @@ source "$(dirname "$0")/../lib/common.sh"
 
 MYSQL_BIN="${RAAD_MYSQL_BIN:-mysql}"
 MYSQLDUMP_BIN="${RAAD_MYSQLDUMP_BIN:-mysqldump}"
+GZIP_BIN="${RAAD_GZIP_BIN:-gzip}"
 DUMP_DIR="${RAAD_SNAPSHOTS_DIR}/db"
 IDENT_RE='^[A-Za-z0-9_$]{1,64}$'
 HOST_RE='^[A-Za-z0-9._%:-]{1,255}$'
@@ -106,9 +107,13 @@ do_convert() {
     dump="${DUMP_DIR}/${DB}.${TBL}.$(ts).sql.gz"
     log_info "نسخة احتياطية: ${dump}"
     ( umask 077
-      "$MYSQLDUMP_BIN" --lock-tables --add-drop-table --triggers "$DB" "$TBL" | gzip -c > "$dump"
-      exit "${PIPESTATUS[0]}" ) || { rm -f "$dump"; log_error "فشل mysqldump — لم يُغيَّر شيء"; exit 1; }
-    [[ -s "$dump" ]] || { rm -f "$dump"; log_error "النسخة الاحتياطية فارغة — لم يُغيَّر شيء"; exit 1; }
+      "$MYSQLDUMP_BIN" --lock-tables --add-drop-table --triggers "$DB" "$TBL" | "$GZIP_BIN" -c > "$dump"
+      rc=("${PIPESTATUS[@]}"); (( rc[0] == 0 && rc[1] == 0 )) ) \
+        || { rm -f "$dump"; log_error "فشلت النسخة الاحتياطية (mysqldump أو الكتابة على القرص) — لم يُغيَّر شيء"; exit 1; }
+    # نسخة مقطوعة (قرص ممتلئ) تبدو ملفًا عاديًا: نفك ضغطها كاملة ونتأكد أن فيها الجدول
+    if ! gzip -t "$dump" 2>/dev/null || [[ "$(gunzip -c "$dump" | grep -c '^CREATE TABLE')" == 0 ]]; then
+        rm -f "$dump"; log_error "النسخة الاحتياطية ناقصة أو تالفة — لم يُغيَّر شيء"; exit 1
+    fi
     chmod 600 "$dump"
 
     log_info "ALTER TABLE \`${DB}\`.\`${TBL}\` ENGINE=InnoDB (${rows_before} صف) — الكتابة على الجدول متوقفة أثناء التحويل"
@@ -129,7 +134,7 @@ do_convert() {
 
 # ── حذف الحسابات المجهولة ─────────────────────────────────────────────────
 do_remove_anonymous() {
-    local hosts h snap n=0
+    local hosts h snap grants n=0
     hosts=$(q "SELECT Host FROM mysql.user WHERE User=''") || { log_error "تعذّرت قراءة mysql.user"; exit 1; }
     if [[ -z "$hosts" ]]; then
         log_info "لا حسابات مجهولة — لا شيء لفعله"
@@ -140,10 +145,9 @@ do_remove_anonymous() {
     ( umask 077; : > "$snap" )
     while IFS= read -r h; do
         [[ "$h" =~ $HOST_RE ]] || { log_warn "مضيف بصيغة غير متوقعة تُخطّي: ${h}"; continue; }
-        {
-            echo "CREATE USER IF NOT EXISTS ''@'${h}';"
-            q "SHOW GRANTS FOR ''@'${h}'" 2>/dev/null | sed 's/$/;/'
-        } >> "$snap"
+        grants=$(q "SHOW GRANTS FOR ''@'${h}'" 2>/dev/null) && [[ -n "$grants" ]] \
+            && printf '%s\n' "CREATE USER IF NOT EXISTS ''@'${h}';" "${grants//$'\n'/;$'\n'};" >> "$snap" \
+            || { log_error "تعذّر حفظ تعريف ''@${h} — لم يُحذف"; exit 1; }
         if q "DROP USER ''@'${h}'"; then
             log_info "✔ حُذف ''@${h}"
             n=$((n + 1))
@@ -170,7 +174,8 @@ do_drop_test_db() {
     fi
     mkdir -p "$DUMP_DIR" && chmod 700 "$DUMP_DIR"
     snap="${DUMP_DIR}/test-db-grants.$(ts).tsv"
-    ( umask 077; q "SELECT * FROM mysql.db WHERE Db='test' OR Db='test\\_%'" > "$snap" 2>/dev/null || : )
+    ( umask 077; q "SELECT * FROM mysql.db WHERE Db='test' OR Db='test\\_%'" > "$snap" 2>/dev/null ) \
+        || { log_error "تعذّر حفظ صلاحيات test — لم يُحذف شيء"; exit 1; }
     q "DROP DATABASE \`test\`" || { log_error "فشل DROP DATABASE test"; exit 1; }
     # صلاحيات test% الافتراضية التي تسمح لأي مستخدم بإنشاء test_* (كما يفعل mysql_secure_installation)
     q "DELETE FROM mysql.db WHERE Db='test' OR Db='test\\_%'" && q "FLUSH PRIVILEGES" >/dev/null || \

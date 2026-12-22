@@ -135,6 +135,7 @@ fp_backup_yaml() {
         cat "$FP_YAML" > "$FP_YAML_ORIG_COPY"
     else
         FP_CREATED=1
+        backup_file "$FP_YAML"   # غير موجود: يعلن إنشاءه للتراجع من الواجهة
     fi
     return 0
 }

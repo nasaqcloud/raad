@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Raad\Controllers;
 
+use Raad\Services\ChangeUndo;
 use Raad\Services\CommandRunner;
 use Raad\Services\SnapshotService;
 use Raad\Services\DB;
@@ -31,13 +32,16 @@ class TuningController
     private CommandRunner $runner;
     private DB $db;
     private ?SnapshotService $snapshots;
+    private ?ChangeUndo $undo;
 
-    public function __construct(?DB $db = null, ?CommandRunner $runner = null, ?SnapshotService $snapshots = null)
+    public function __construct(?DB $db = null, ?CommandRunner $runner = null, ?SnapshotService $snapshots = null,
+        ?ChangeUndo $undo = null)
     {
         $this->db        = $db ?? DB::getInstance();
         $this->runner    = $runner ?? new CommandRunner($this->db);
         // يُنشأ عند الحاجة فقط (المُنشئ ينشئ مجلد snapshots)
         $this->snapshots = $snapshots;
+        $this->undo      = $undo;
     }
 
     /**
@@ -220,64 +224,19 @@ class TuningController
             throw new \InvalidArgumentException(Lang::t('هذا السجل توصية وليس تغييراً مُطبَّقاً — استخدم "تجاهل" بدل التراجع.'));
         }
 
-        $backups = CommandRunner::decodeSnapshots($entry['snapshot_path'] ?? null, $entry['original_path'] ?? null);
-        if ($backups === []) {
-            return [
-                'success' => false,
-                'error'   => Lang::t('لا توجد نسخة احتياطية لهذا التغيير'),
-                'module'  => $entry['module'],
-                'action'  => $entry['action'],
-            ];
+        $undo   = $this->undo ?? new ChangeUndo($this->snapshots);
+        $what   = ['module' => $entry['module'], 'action' => $entry['action']];
+        $reason = $undo->blockReason($entry);
+        if ($reason !== null) {
+            return ['success' => false, 'error' => $reason] + $what;
         }
 
-        $snapService = $this->snapshots ?? new SnapshotService();
-        $restored    = [];
-        $errors      = [];
-
-        // بترتيب عكسي: إن نُسخ نفس الملف مرتين في التنفيذ نفسه تُكتب أقدم نسخة أخيراً
-        foreach (array_reverse($backups) as $b) {
-            $target = $b['target'];
-            if ($target === null || $target === '') {
-                $errors[] = Lang::t('لا يمكن تحديد المسار الأصلي للنسخة: {0}', basename($b['backup']));
-                continue;
-            }
-            try {
-                if ($snapService->restoreSnapshot($b['backup'], $target)) {
-                    $restored[] = $target;
-                } else {
-                    $errors[] = Lang::t('فشل نسخ الملف إلى: {0}', $target);
-                }
-            } catch (\RuntimeException $e) {
-                $errors[] = $e->getMessage();
-            }
+        $result = $undo->undo($entry);
+        if ($result['success']) {
+            $this->db->rollbackChange($id, 'user_request');
+            $result['message'] = "Change #{$id} rolled back successfully.";
         }
-
-        $restored = array_values(array_unique($restored));
-
-        if ($errors !== []) {
-            // فشل (كلي أو جزئي) — لا نُعلِّم rolled_back=1 ولا نعيد نجاحاً وهمياً
-            return [
-                'success'  => false,
-                'error'    => Lang::t('فشل التراجع: {0}', implode(' | ', $errors)),
-                'restored' => $restored,
-                'module'   => $entry['module'],
-                'action'   => $entry['action'],
-            ];
-        }
-
-        // إعادة تحميل الخدمات حسب مسارات الملفات المُستعادة (يدعم أي إصدار ea-phpXX)
-        $reloadOutput = $this->reloadServicesForTargets($restored);
-
-        $this->db->rollbackChange($id, 'user_request');
-
-        return [
-            'success'  => true,
-            'message'  => "Change #{$id} rolled back successfully.",
-            'restored' => $restored,
-            'reloaded' => $reloadOutput,
-            'module'   => $entry['module'],
-            'action'   => $entry['action'],
-        ];
+        return $result + $what;
     }
 
     /**
@@ -429,69 +388,9 @@ class TuningController
         return [null, [], [], []];
     }
 
-    /**
-     * إعادة تحميل الخدمات المرتبطة بالملفات المُستعادة — مشتقة من المسار (version-aware).
-     *
-     * @param string[] $targets
-     * @return array<string, bool> service → reload succeeded
-     */
-    /**
-     * أداتا cPanel لإعادة توليد pools PHP-FPM ثم إعادة تشغيلها (قابلة للتجاوز في الاختبارات).
-     *
-     * @return array{0: string, 1: string}
-     */
     /** سيرفر cPanel EA4 بـ pool لكل دومين (قابلة للتجاوز في الاختبارات). */
     protected function cpanelPerDomainPools(): bool
     {
         return is_dir('/var/cpanel/userdata') && is_file('/usr/local/cpanel/scripts/php_fpm_config');
-    }
-
-    protected function fpmRebuildBinaries(): array
-    {
-        return ['/usr/local/cpanel/scripts/php_fpm_config', '/scripts/restartsrv_apache_php_fpm'];
-    }
-
-    private function reloadServicesForTargets(array $targets): array
-    {
-        $services = [];
-        foreach ($targets as $t) {
-            if (preg_match('#^/opt/cpanel/(ea-php\d+)/#', $t, $m)) {
-                $services[] = "{$m[1]}-php-fpm";
-            } elseif (str_starts_with($t, '/etc/nginx/')) {
-                $services[] = 'nginx';
-            } elseif (str_starts_with($t, '/etc/apache2/') || str_starts_with($t, '/usr/local/apache/conf/')) {
-                $services[] = 'httpd';
-            } elseif (str_starts_with($t, '/etc/fail2ban/')) {
-                $services[] = 'fail2ban';
-            } elseif (preg_match('#/var/cpanel/(?:userdata/[^/]+/[^/]+\.php-fpm\.yaml|ApachePHPFPM/system_pool_defaults\.yaml)$#', $t)) {
-                // (بلا ^: المسار نفسه مُتحقَّق منه في SnapshotService — يسمح باختبار بجذر وهمي)
-                // إعداد pools في cPanel (مثل سجل البطء من «تشخيص PHP»): يلزم توليد ملفات الـ pools من YAML
-                $services[] = '@php_fpm_rebuild';
-            }
-        }
-
-        $result = [];
-        foreach (array_unique($services) as $svc) {
-            if ($svc === '@php_fpm_rebuild') {
-                $ok = false;
-                [$cfgBin, $restartBin] = $this->fpmRebuildBinaries();
-                if (is_executable($cfgBin)) {
-                    $code = 1;
-                    exec(escapeshellarg($cfgBin) . ' --rebuild >/dev/null 2>&1', $out, $code);
-                    $ok = $code === 0;
-                    if ($ok && is_executable($restartBin)) {
-                        exec(escapeshellarg($restartBin) . ' >/dev/null 2>&1', $out, $code);
-                        $ok = $code === 0;
-                    }
-                }
-                $result['php-fpm (rebuild)'] = $ok;
-                continue;
-            }
-            $out  = [];
-            $code = 0;
-            exec('systemctl reload ' . escapeshellarg($svc) . ' 2>/dev/null', $out, $code);
-            $result[$svc] = ($code === 0);
-        }
-        return $result;
     }
 }

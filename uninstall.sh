@@ -155,6 +155,7 @@ fi
 if [[ -L "${ROOT}/usr/local/bin/raad" ]]; then rm_path "${ROOT}/usr/local/bin/raad"; fi
 [[ $DRY -eq 1 ]] || systemctl daemon-reload >/dev/null 2>&1 || true
 
+[[ -f "${ROOT}/etc/logrotate.d/barq" ]] && rm_path "${ROOT}/etc/logrotate.d/barq"
 # مراقبة chkservd واستثناء CSF اللذان أضافهما install_barq.sh
 CHKSERV_CONF="${ROOT}/etc/chkserv.d/chkservd.conf"
 if [[ -f "${ROOT}/etc/chkserv.d/barq-engine" ]]; then

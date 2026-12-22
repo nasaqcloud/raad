@@ -183,8 +183,9 @@ class CommandRunner
         $outputStr = implode("\n", $parsed['lines']);
         $success   = ($exitCode === 0);
 
-        if ($parsed['backups'] !== []) {
-            [$snapshotPath, $originalPath] = self::encodeSnapshots($parsed['backups']);
+        $backups = self::finalizeBackups($parsed['backups']);
+        if ($backups !== []) {
+            [$snapshotPath, $originalPath] = self::encodeSnapshots($backups);
             $this->db()->setChangeSnapshot($changeLogId, $snapshotPath, $originalPath);
         }
 
@@ -321,11 +322,16 @@ class CommandRunner
     /** بادئة أسطر النسخ الاحتياطية التي يطبعها backup_file() في common.sh إلى stderr */
     public const BACKUP_MARKER = '@@RAAD_BACKUP@@';
 
+    /** ملف لم يكن موجوداً وسينشئه السكربت: التراجع عنه حذف لا استعادة */
+    public const CREATED_MARKER = '@@RAAD_CREATED@@';
+
     /**
      * يفصل أسطر "@@RAAD_BACKUP@@ <backup_path> <original_file_path>" عن باقي المخرجات.
      *
      * @param string[] $lines
-     * @return array{lines: string[], backups: array<int, array{backup: string, target: string}>}
+     * وسطر "@@RAAD_CREATED@@ <file>" ⇒ عنصر بلا نسخة وcreated=true.
+     *
+     * @return array{lines: string[], backups: array<int, array{backup: string, target: string, created?: bool}>}
      */
     public static function parseBackupMarkers(array $lines): array
     {
@@ -338,6 +344,10 @@ class CommandRunner
                 $backups[] = ['backup' => $m[1], 'target' => $m[2]];
                 continue;
             }
+            if (preg_match('/^\s*' . preg_quote(self::CREATED_MARKER, '/') . '\s+(.+?)\s*$/', $line, $m)) {
+                $backups[] = ['backup' => '', 'target' => $m[1], 'created' => true];
+                continue;
+            }
             $kept[] = $line;
         }
 
@@ -345,9 +355,39 @@ class CommandRunner
     }
 
     /**
+     * بعد انتهاء السكربت: ما الذي تغيّر فعلاً؟
+     * - لكل ملف أول إعلان فقط (حالته قبل التنفيذ)؛ نسخ لاحقة تحمل ما كتبه السكربت نفسه.
+     * - ملف لم يتغيّر، أو أُعلن إنشاؤه ولم يُنشأ، يُحذف من القائمة.
+     * - after = بصمة ما تركه السكربت: التراجع يرفض إن تغيّر الملف بعدها (تعديل أحدث يضيع).
+     *
+     * @param array<int, array{backup: string, target: string, created?: bool}> $backups
+     * @return array<int, array{backup: string, target: string, created?: bool, after?: string}>
+     */
+    public static function finalizeBackups(array $backups): array
+    {
+        $out = [];
+        foreach ($backups as $b) {
+            if (array_key_exists($b['target'], $out)) {
+                continue;
+            }
+            $after = is_file($b['target']) ? @hash_file('sha256', $b['target']) : false;
+            if (!empty($b['created'])) {
+                $out[$b['target']] = $after === false ? null : $b + ['after' => $after];
+                continue;
+            }
+            $before = is_file($b['backup']) ? @hash_file('sha256', $b['backup']) : false;
+            $same   = $before !== false && $before === $after;
+            // نسخة غير مقروءة: لا نعرف ما تغيّر، تُحفظ كما أُعلنت
+            $out[$b['target']] = $same ? null
+                : ($before === false ? $b : $b + ['after' => $after === false ? ChangeUndo::MISSING : $after]);
+        }
+        return array_values(array_filter($out));
+    }
+
+    /**
      * ترميز النسخ للتخزين في change_log:
-     * - ملف واحد  → snapshot_path = مسار النسخة (متوافق مع السجلات القديمة)
-     * - عدة ملفات → snapshot_path = JSON array من {backup, target}
+     * - ملف واحد بلا بصمة → snapshot_path = مسار النسخة (صيغة السجلات القديمة)
+     * - غير ذلك → snapshot_path = JSON array من {backup, target, created?, after?}
      * original_path = أول ملف أصلي في الحالتين.
      *
      * @param array<int, array{backup: string, target: string}> $backups
@@ -355,7 +395,7 @@ class CommandRunner
      */
     public static function encodeSnapshots(array $backups): array
     {
-        if (count($backups) === 1) {
+        if (count($backups) === 1 && !isset($backups[0]['after'])) {
             return [$backups[0]['backup'], $backups[0]['target']];
         }
         return [
@@ -367,7 +407,7 @@ class CommandRunner
     /**
      * العكس: يقرأ snapshot_path/original_path من سجل change_log (قديم أو جديد).
      *
-     * @return array<int, array{backup: string, target: string|null}>
+     * @return array<int, array{backup: string, target: string|null, created: bool, after: string|null}>
      */
     public static function decodeSnapshots(?string $snapshotPath, ?string $originalPath): array
     {
@@ -388,6 +428,8 @@ class CommandRunner
                     $out[] = [
                         'backup' => $item['backup'],
                         'target' => is_string($item['target'] ?? null) ? $item['target'] : null,
+                        'created' => ($item['created'] ?? false) === true,
+                        'after'   => is_string($item['after'] ?? null) ? $item['after'] : null,
                     ];
                 }
             }
@@ -395,7 +437,8 @@ class CommandRunner
         }
 
         $originalPath = trim((string) $originalPath);
-        return [['backup' => $snapshotPath, 'target' => $originalPath !== '' ? $originalPath : null]];
+        return [['backup' => $snapshotPath, 'target' => $originalPath !== '' ? $originalPath : null,
+            'created' => false, 'after' => null]];
     }
 
     /**

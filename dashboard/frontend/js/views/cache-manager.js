@@ -456,7 +456,11 @@ async function onBarqHostToggle(e) {
     try {
         const r = await API.setBarqHost(domain, want);
         if (r?.error) showToast(r.error, 'error', 9000);
-        else showToast(want ? t('برق مُفعَّل على {0}', domain) : t('برق مُعطَّل على {0}', domain), 'success');
+        else {
+            showToast(want ? t('برق مُفعَّل على {0}', domain) : t('برق مُعطَّل على {0}', domain), 'success');
+            // ملاحظات لا تمنع التفعيل (لا «كاش نسق»، إضافة كاش أخرى، ليس ووردبريس)
+            for (const w of (Array.isArray(r?.warnings) ? r.warnings : [])) showToast(w, 'warning', 15000);
+        }
     } catch (err) {
         showToast(t('فشل: {0}', err.message), 'error', 9000);
     } finally {

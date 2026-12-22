@@ -36,6 +36,26 @@ skip()    { echo -e "  ${YELLOW}⟳ SKIP${NC} $*"; SKIP=$((SKIP+1)); }
 section() { echo -e "\n${BOLD}══ $* ══${NC}"; }
 
 # check <الاسم> <شرط bash>
+# «أمر | grep -q» تحت pipefail: grep يخرج عند أول تطابق فيموت الأمر بـ SIGPIPE ويفشل الفحص
+# عشوائيًا (حدث في CI). هذه تقرأ المدخل كله، ويبقى فشل الأمر الأول محسوبًا.
+# cat ضروري: ‏grep يخرج مبكرًا أيضًا إن كان خرجه ‎/dev/null مباشرة.
+grep() {
+    local a=() quiet=0
+    local last=''
+    while [[ $# -gt 0 && "$1" == -* && "$1" != -- && ! "$last" =~ ^-[a-zA-Z]*e$ ]]; do
+        last="$1"
+        if [[ "$1" =~ ^-[a-zA-Z]*q[a-zA-Z]*$ ]]; then
+            quiet=1; [[ "${1//q/}" == - ]] || a+=("${1//q/}")
+        else
+            a+=("$1")
+        fi
+        shift
+    done
+    if [[ $quiet -eq 0 ]]; then command grep "${a[@]}" "$@"; return; fi
+    command grep "${a[@]}" "$@" | cat >/dev/null
+    return "${PIPESTATUS[0]}"
+}
+
 check() {
     if eval "$2"; then pass "$1"; else fail "$1"; fi
 }
@@ -48,8 +68,10 @@ shell_files() {
 }
 
 # أسطر الكود فقط (بلا تعليقات) — التأكيدات السلبية تُطبَّق على الكود لا على الشرح
-code_sh()  { grep -vE '^[[:space:]]*#' "$1"; }
-code_ini() { grep -vE '^[[:space:]]*;' "$1"; }
+# || true: «code_sh | grep -q» يغلق الأنبوب عند أول تطابق فيُقتل grep الأول بـ SIGPIPE، وتحت
+# pipefail كان الفحص الناجح يفشل عشوائيًا.
+code_sh()  { grep -vE '^[[:space:]]*#' "$1" || true; }
+code_ini() { grep -vE '^[[:space:]]*;' "$1" || true; }
 
 # ملفات PHP المشمولة
 php_files() {
@@ -1316,7 +1338,6 @@ check "لا UnsetEnv، والسبب مكتوب (mod_env في fixups بعد heade
 check "<IfModule> مقصود: وحدة ناقصة = تعطيل صامت لا انهيار configtest" \
     'grep -q "<IfModule mod_setenvif.c>" "$NS"'
 check "الملف 0600 (يحمل السرّ)" 'grep -q "chmod(\$dest, 0600)" "$NS"'
-check "std و ssl كلاهما يُصدَر" 'grep -q "foreach (\[.std., .ssl.\] as \$kind)" "$NS"'
 check "اللاتماثل مكتوب: الكشف يفشل مفتوحًا والامتياز مغلقًا" \
     'grep -q "يفشل \*\*مفتوحًا\*\*" "$NS" || grep -q "يفشل مفتوحًا" "$NS"'
 BAPA=modules/barq/barq_apache.sh
@@ -1348,6 +1369,142 @@ check "المولّد يقبل [A-Za-z0-9_-]{32,128} فقط" 'grep -q "A-Za-z0-9
 check "التدوير بلا انقطاع: القديم والجديد معًا ثم الجديد وحده" \
     'grep -q "rotate-secret" modules/barq/barq_ctl.sh && grep -q "BARQ_PREV" modules/barq/barq_ctl.sh &&
      grep -q "barq_prev_secret" "$NS"'
+
+# درس 3.1.1 (Int-4): التطبيق الأول يجب أن يرى السرّين معًا (القديم في previous
+# والجديد في barq.yaml) **قبل** إعادة تشغيل المحرك، وإلا رفض Apache السرّ الجديد
+# ودخلت مواقع HTTPS حلقات تحويل. اختبار سلوكي بدوال barq_ctl.sh نفسها.
+_rot=$(mktemp -d)
+mkdir -p "$_rot/snap"
+_old="OLDSECRET_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+printf 'engine:\n  serve_origin_secret: "%s"\n' "$_old" > "$_rot/barq.yaml"
+cat > "$_rot/sync" <<ROT
+#!/usr/bin/env bash
+p=none; [[ -f "$_rot/prev" ]] && p=\$(cat "$_rot/prev")
+y=\$(sed -n 's/.*serve_origin_secret: "\\(.*\\)"/\\1/p' "$_rot/barq.yaml")
+echo "apply prev=\$p yaml=\$y" >> "$_rot/log"
+ROT
+chmod +x "$_rot/sync"
+( export RAAD_BARQ_SYNC="$_rot/sync" RAAD_BARQ_YAML="$_rot/barq.yaml" \
+         RAAD_BARQ_SECRET_PREV="$_rot/prev" RAAD_SNAPSHOTS_DIR="$_rot/snap" RAAD_LOG="$_rot/raad.log"
+  # shellcheck source=/dev/null
+  source modules/barq/barq_ctl.sh status
+  # common.sh يضع /usr/bin قبل PATH: الدوال تتقدّم على أي ثنائي حقيقي
+  systemctl() { echo "systemctl $*" >> "$_rot/log"; }; sleep() { :; }
+  do_rotate ) >/dev/null 2>&1
+_new=$(sed -n 's/.*serve_origin_secret: "\(.*\)"/\1/p' "$_rot/barq.yaml")
+check "rotate-secret: التطبيق الأول يرى القديم والجديد معًا قبل إعادة تشغيل المحرك" \
+    '[[ "$_new" != "$_old" && ${#_new} -ge 32 ]] &&
+     [[ "$(sed -n 1p "$_rot/log")" == "apply prev=$_old yaml=$_new" ]] &&
+     [[ "$(sed -n 2p "$_rot/log")" == "systemctl restart barq-engine" ]] &&
+     [[ "$(sed -n 3p "$_rot/log")" == "apply prev=none yaml=$_new" ]] && [[ ! -e "$_rot/prev" ]]'
+# فشل التطبيق الأول ⇒ barq.yaml يعود كما كان ولا إعادة تشغيل
+printf 'engine:\n  serve_origin_secret: "%s"\n' "$_old" > "$_rot/barq.yaml"; : > "$_rot/log"
+printf '#!/bin/sh\necho apply-fail >> "%s/log"; exit 1\n' "$_rot" > "$_rot/sync"
+( export RAAD_BARQ_SYNC="$_rot/sync" RAAD_BARQ_YAML="$_rot/barq.yaml" \
+         RAAD_BARQ_SECRET_PREV="$_rot/prev" RAAD_SNAPSHOTS_DIR="$_rot/snap" RAAD_LOG="$_rot/raad.log"
+  # shellcheck source=/dev/null
+  source modules/barq/barq_ctl.sh status
+  # common.sh يضع /usr/bin قبل PATH: الدوال تتقدّم على أي ثنائي حقيقي
+  systemctl() { echo "systemctl $*" >> "$_rot/log"; }; sleep() { :; }
+  do_rotate ) >/dev/null 2>&1
+check "rotate-secret: فشل التطبيق ⇒ السرّ القديم يبقى ولا إعادة تشغيل" \
+    'grep -qF "\"$_old\"" "$_rot/barq.yaml" && ! grep -q systemctl "$_rot/log" && [[ ! -e "$_rot/prev" ]]'
+rm -rf "$_rot"; unset _rot _old _new
+
+# درس 3.1.1 (Int-3): برق وRedis — قاعدة مستقلة عن FLUSHDB رعد، وكلمة المرور تصل
+# إلى barq.yaml، و/health يُحكم عليه بالجسم (200 مع store:down كان يمر)
+_rd=$(mktemp -d)
+printf 'store:\n  backend: redisfs\n  redis: redis://127.0.0.1:6379/0\n  body_dir: /x\n' > "$_rd/b.yaml"
+_rd_out=$(RAAD_SNAPSHOTS_DIR="$_rd" RAAD_LOG="$_rd/l" bash -c 'source modules/lib/common.sh
+  raad_redis_password() { echo "p@ss#1"; }
+  barq_sync_redis_url "$1" 2>/dev/null; echo "rc=$?"
+  barq_sync_redis_url "$1" 2>/dev/null; echo "rc=$?"
+  raad_redis_password() { :; }; barq_redis_url' _ "$_rd/b.yaml")
+check "برق ↔ Redis: كلمة المرور مُرمَّزة والقاعدة /2، والتغيير يُبلَّغ مرة واحدة" \
+    'grep -qxF "  redis: \"redis://:p%40ss%231@127.0.0.1:6379/2\"" "$_rd/b.yaml" &&
+     [[ "$_rd_out" == $'"'"'rc=0\nrc=1\nredis://127.0.0.1:6379/2'"'"' ]]'
+rm -rf "$_rd"; unset _rd _rd_out
+check "install_barq.sh: /health يُقبل بـ \"status\":\"ok\" فقط لا بـ HTTP 200" \
+    'grep -qF "grep -q '"'"'\"status\":\"ok\"'"'"' <<< \"\$HEALTH_BODY\"" modules/barq/install_barq.sh &&
+     ! code_sh modules/barq/install_barq.sh | grep -qE "health\" >/dev/null"'
+check "install_barq.sh لا يكتب قاعدة Redis 0 لبرق (FLUSHDB رعد يمسحها)" \
+    '! grep -q "6379/0" modules/barq/install_barq.sh && grep -q "barq_sync_redis_url \"\$BARQ_YAML\"" modules/barq/install_barq.sh'
+check "configure_redis.sh يحدّث barq.yaml بكلمة المرور الجديدة" \
+    'grep -q "barq_sync_redis_url" modules/cache_manager/configure_redis.sh'
+
+# درس 3.1.1 (Int-2، R-H2): قرار برق في المولّد — tests/php/barq_sync_test.php
+while IFS= read -r line; do
+    case "$line" in
+        "PASS "*) pass "barq_sync: ${line#PASS }" ;;
+        "FAIL "*) fail "barq_sync: ${line#FAIL }" ;;
+        *)        [[ -n "$line" ]] && fail "barq_sync: مخرج غير متوقع: ${line}" ;;
+    esac
+done < <(php tests/php/barq_sync_test.php 2>&1)
+# المرحلة 1 من 3.1.1: تراجع الأنماط، MySQL، wp-config، تدوير السرّ، Redis، وصول المسح إلى برق
+while IFS= read -r line; do
+    case "$line" in
+        "PASS "*) pass "phase1: ${line#PASS }" ;;
+        "FAIL "*) fail "phase1: ${line#FAIL }" ;;
+        *)        [[ -n "$line" ]] && fail "phase1: مخرج غير متوقع: ${line}" ;;
+    esac
+done < <(bash tests/phase1_test.sh 2>&1)
+_pf=$(for _d in alpha.test beta.test; do
+    RAAD_USERDATADOMAINS=tests/webserver/fixtures/userdatadomains RAAD_MAINIP_FILE=tests/webserver/fixtures/mainip \
+    RAAD_LOG=/dev/null bash -c 'source modules/barq/barq_ctl.sh status
+      cpanel_list_active_domains() { echo "$DOMAIN"; }; apache_modules_ok() { return 0; }
+      secret_present() { return 0; }; systemctl() { return 0; }
+      DOMAIN="$1"; do_preflight >/dev/null 2>&1; echo "$1=$?"' _ "$_d"
+done)
+check "preflight يرفض دومينًا على IP مخصص ويقبل دومين mainip (R-H2)" \
+    '[[ "$_pf" == $'"'"'alpha.test=0\nbeta.test=1'"'"' ]]'
+unset _pf _d
+
+check "adaptive_mesh لا يعطّل nginx_sync قبل التقييم (R-H6 — يُسقط المواقع إن بقي nginx_apache)" \
+    '! code_sh modules/webserver_composer/apply_pattern_adaptive_mesh.sh | grep -q "nginx_sync.sh\" disable"'
+
+check "apply_baseline: configtest افتراضيًا وreload بعد rebuildhttpdconf (R-H5)" \
+    'grep -qF "APACHE_CONFTEST=\"\${RAAD_APACHE_CONFTEST-/usr/sbin/apachectl configtest}\"" "$AB" &&
+     grep -qF "HTTPD_RELOAD=\"\${RAAD_HTTPD_RELOAD:-/scripts/restartsrv_httpd --graceful}\"" "$AB" &&
+     code_sh "$AB" | grep -q "if ! \$HTTPD_RELOAD"'
+check "apply_baseline: فشل Apache يستعيد ملفات بنده وحده ثم يعيد بناء httpd.conf (R-H5)" \
+    '! sed -n "/^do_apache_hardening/,/^}/p" "$AB" | grep -q "restore_tracked_files" &&
+     sed -n "/^do_apache_hardening/,/^}/p" "$AB" | grep -q "apache_rollback \"\$track_from\""'
+
+# درس 3.1.1 (التوافق بلا «كاش نسق»): ملاحظات preflight لا تمنع التفعيل بل تُعرض بعده
+_sn=$(mktemp -d)
+mkdir -p "$_sn/wp/wp-content/plugins" "$_sn/wp2/wp-content/plugins/elmimar-cache" "$_sn/static"
+: > "$_sn/wp/wp-config.php"; : > "$_sn/wp2/wp-config.php"
+printf '<?php\n// WP Rocket advanced-cache\ndefined("WP_ROCKET_ADVANCED_CACHE");\n' > "$_sn/wp/wp-content/advanced-cache.php"
+printf '<?php\n/** ELMC drop-in, Generated by El Mimar Cache */\n' > "$_sn/wp2/wp-content/advanced-cache.php"
+printf 'a.test: u==u==main==a.test==%s==10.0.0.1:80\nb.test: u==u==main==b.test==%s==10.0.0.1:80\nc.test: u==u==main==c.test==%s==10.0.0.1:80\n' \
+    "$_sn/wp" "$_sn/wp2" "$_sn/static" > "$_sn/udd"
+_sn_out=$(for _d in a.test b.test c.test; do
+    RAAD_USERDATADOMAINS="$_sn/udd" RAAD_LOG=/dev/null bash -c 'source modules/barq/barq_ctl.sh status
+      DOMAIN="$1"; echo "[$1]"; site_notes' _ "$_d"
+done)
+check "preflight: ووردبريس بلا كاش نسق ومع WP Rocket ⇒ no_nasaq وother_cache" \
+    '[[ "$(sed -n "/^\[a.test\]/,/^\[b.test\]/p" <<< "$_sn_out" | grep -c "@@BARQ_NOTE@@")" == 2 ]] &&
+     grep -qx "@@BARQ_NOTE@@ no_nasaq" <<< "$_sn_out" && grep -qx "@@BARQ_NOTE@@ other_cache WP Rocket" <<< "$_sn_out"'
+check "preflight: كاش نسق ومُلحقه (ELMC) ⇒ لا ملاحظة" \
+    '[[ -z "$(sed -n "/^\[b.test\]/,/^\[c.test\]/p" <<< "$_sn_out" | grep "@@BARQ_NOTE@@")" ]]'
+check "preflight: موقع بلا wp-config.php ⇒ not_wordpress" \
+    '[[ "$(sed -n "/^\[c.test\]/,\$p" <<< "$_sn_out" | grep "@@BARQ_NOTE@@")" == "@@BARQ_NOTE@@ not_wordpress" ]]'
+rm -rf "$_sn"; unset _sn _sn_out _d
+
+# ترقية barq.yaml: الكوكيز الناقصة تُضاف بلا حذف، وkey.vary_by: [] يصير [device] ولا يُمَس vary_by داخل قاعدة
+_up=$(mktemp -d)
+{ echo 'backup_file(){ :; }; log_info(){ :; }; CHANGED=0'
+  sed -n '/^BYPASS_COOKIES=(/,/^BYPASS_COOKIES_YAML=/p' modules/barq/install_barq.sh
+  sed -n '/# ترقية bypass_cookies المضمَّنة القديمة/,/^    # إصلاح هروب Regex/p' modules/barq/install_barq.sh | sed 's/^    //'
+  echo 'echo "CHANGED=$CHANGED"'; } > "$_up/up.sh"
+printf 'key:\n  vary_by: []\n  bypass_cookies: [wordpress_logged_in_, my_custom_]\nrules:\n  - match: { path: "^/x" }\n    vary_by: []\n' > "$_up/b.yaml"
+_up1=$(BARQ_YAML="$_up/b.yaml" bash "$_up/up.sh"); _up2=$(BARQ_YAML="$_up/b.yaml" bash "$_up/up.sh")
+check "ترقية barq.yaml: جلسات PHP وWooCommerce تُضاف، وكوكي المدير يبقى، والتشغيل الثاني بلا تغيير" \
+    '[[ "$_up1" == CHANGED=1 && "$_up2" == CHANGED=0 ]] &&
+     grep -qE "^  bypass_cookies: \[wordpress_logged_in_, my_custom_, .*wp_woocommerce_session_.*PHPSESSID.*laravel_session" "$_up/b.yaml"'
+check "ترقية barq.yaml: نسخة الجوال في key فقط (vary_by داخل قاعدة لا يُمَس)" \
+    'grep -qx "  vary_by: \[device\]" "$_up/b.yaml" && grep -qx "    vary_by: \[\]" "$_up/b.yaml"'
+rm -rf "$_up"; unset _up _up1 _up2
 
 # 18.ز مفتاح الطوارئ والسلامة
 check "مفتاح الطوارئ /etc/barq/disabled يعمل بلا توليد ولا reload" \
@@ -1815,12 +1972,21 @@ check "db_maintain convert: النسخة أولاً ثم ALTER ثم التحقق
 dm_reset MyISAM; touch "$DM_T/dump_fail"
 check "db_maintain convert: فشل mysqldump ⇒ لا ALTER إطلاقاً ولا ملف نسخة ناقص" \
     '! dm convert shop old_log && ! grep -q "^ALTER" "$DM_T/log" && [[ -z "$(ls "$DM_T"/snap/db/ 2>/dev/null)" ]]'
+# القرص امتلأ: gzip يفشل، أو ينتهي بنجاح وملفه مقطوع — mysqldump نفسه نجح في الحالتين
+dm_reset MyISAM; mkdir -p "$DM_T/gz"
+printf '#!/bin/sh\ngzip -c | head -c 12\nexit "$(cat "%s/gz/rc")"\n' "$DM_T" > "$DM_T/gz/gzip"; chmod +x "$DM_T/gz/gzip"
+check "db_maintain convert: فشل كتابة النسخة أو نسخة مقطوعة ⇒ لا ALTER ولا ملف نسخة تالف" \
+    'n=0; for rc in 1 0; do echo $rc > "$DM_T/gz/rc"; RAAD_GZIP_BIN="$DM_T/gz/gzip" dm convert shop old_log || n=$((n+1)); done; [[ $n == 2 ]] && ! grep -q "^ALTER" "$DM_T/log" && [[ -z "$(ls "$DM_T"/snap/db/ 2>/dev/null)" ]]'
 dm_reset MyISAM; echo 999 > "$DM_T/rows_after"
 check "db_maintain convert: عدد الصفوف تغيّر بعد التحويل ⇒ فشل مع أمر الاستعادة" \
     '! dm convert shop old_log && grep -q "gunzip -c" "$DM_T/out"'
 dm_reset MyISAM
 check "db_maintain remove_anonymous: DROP USER لكل مجهول بعد حفظ تعريفه" \
     'dm remove_anonymous && grep -qx "DROP USER '"''@'localhost'"'" "$DM_T/log" && grep -qx "DROP USER '"''@'srv.example.com'"'" "$DM_T/log" && grep -q "CREATE USER IF NOT EXISTS" "$DM_T"/snap/db/anonymous-users.*.sql'
+dm_reset MyISAM; sed -i 's/^    "SHOW GRANTS FOR"\*) /&[[ -f "$S\/grants_fail" ]] \&\& exit 1; /' "$DM_T/bin/mysql"; touch "$DM_T/grants_fail"
+check "db_maintain remove_anonymous: تعذّر حفظ التعريف ⇒ لا DROP USER" \
+    '! dm remove_anonymous && ! grep -q "^DROP USER" "$DM_T/log"'
+rm -f "$DM_T/grants_fail"
 dm_reset MyISAM; echo 4 > "$DM_T/test_tables"
 check "db_maintain drop_test_db: قاعدة test فيها جداول ⇒ رفض بلا DROP" \
     '! dm drop_test_db && ! grep -q "DROP DATABASE" "$DM_T/log"'
@@ -2143,7 +2309,7 @@ rm -rf "$WPA_T"
 check "apply_baseline: لا ملف مؤقت بجانب wp-config.php (كان يُقرأ نصًا من المتصفح)" \
     '! grep -qE "\\\$\{cfg\}\.raad" "$AB" && grep -q "mktemp \"\${TMPDIR:-/tmp}/raad-wpcfg" "$AB"'
 check "apply_baseline: يرفض وصلة رمزية وملفًا لا يملكه الحساب، ويكتب بـ runuser -u <user>" \
-    'grep -q "\[\[ -L \"\$cfg\"" "$AB" && grep -q "stat -c %U \"\$cfg\"" "$AB" && grep -q "runuser -u \"\$user\"" "$AB"'
+    'grep -q "\[\[ ! -L \"\$cfg\"" "$AB" && grep -q "stat -c %U \"\$cfg\"" "$AB" && grep -q "runuser -u \"\$user\"" "$AB"'
 
 # P0.5 لا دالة __t() في PHP (غير معرّفة ⇒ Error قاتل)
 check "لا استدعاء __t( في كود PHP الخلفي" \
@@ -2275,6 +2441,7 @@ run_pf() { # run_pf <بادئة> <أمر...>
     [[ $n -gt 0 ]] || fail "${prefix}: لم يطبع أي تأكيد"
 }
 run_pf "مسح الكاش" php tests/php/cache_purge_test.php
+run_pf "زر التراجع" php tests/php/undo_test.php
 run_pf "إضافة ووردبريس" php tests/php/wp_plugin_test.php
 run_pf "الانتقال" bash tests/migrate_test.sh
 
@@ -2288,11 +2455,19 @@ hc_gen() { # hc_gen <مجلد المخرجات>
     RAAD_MAINIP_FILE="$HC_T/mainip" RAAD_USERDATADOMAINS="$HC_T/userdatadomains" RAAD_METRICS_DB="$HC_T/m.db" \
     RAAD_BARQ_YAML="$HC_T/none.yaml" RAAD_CPANEL_USERDATA_DIR="$HC_T/ud" RAAD_IPV6=0 \
     RAAD_NGINX_VERSION="${HC_NGX_VER:-1.24.0}" RAAD_SSL_DIR="$HC_T/ssl" RAAD_NGINX_CACHE_DIR="$HC_T/cache" \
-    RAAD_DISK_FREE=21474836480 \
+    RAAD_DISK_FREE="${HC_FREE:-21474836480}" RAAD_NGINX_DIR="$HC_T/live" \
         php "$NS" "${2:-generate}" ${1:+"$HC_T/$1"} 2>/dev/null
 }
 hc_gen g0 > "$HC_T/g0.json"
 HC_FP0=$(hc_gen "" inputs)
+# حجم الكاش التلقائي: تغيّر طفيف في المساحة الحرة لا يغيّر الملف (كان يعيد تحميل Nginx كل دقائق)
+hc_size() { sed -n 's/.*raad_static:.* max_size=\([0-9]*\)m.*/\1/p' "$HC_T/$1/raad/http.conf"; }
+mkdir -p "$HC_T/live/raad"; cp "$HC_T/g0/raad/http.conf" "$HC_T/live/raad/"
+HC_FREE=21000000000 hc_gen gs1 >/dev/null; HC_FREE=10737418240 hc_gen gs2 >/dev/null; HC_FREE=42949672960 hc_gen gs3 >/dev/null
+check "حجم الكاش التلقائي: فرق صغير في القرص = http.conf مطابق حرفيًا" 'cmp -s "$HC_T/g0/raad/http.conf" "$HC_T/gs1/raad/http.conf"'
+check "حجم الكاش التلقائي: فرق كبير في القرص يغيّر الحجم (512 و2048 بدل 1024)" \
+    '[[ "$(hc_size g0) $(hc_size gs2) $(hc_size gs3)" == "1024 512 2048" ]]'
+rm -rf "$HC_T/live"
 echo '{"version":1,"hosts":{}}' > "$HC_T/inst/config/cache_hosts.json"
 hc_gen g1 > "$HC_T/g1.json"
 check "بلا إعداد لأي دومين: كل الملفات المولَّدة مطابقة حرفيًا (ملف فارغ = لا ملف)" 'diff -r "$HC_T/g0" "$HC_T/g1" >/dev/null'
@@ -2496,6 +2671,10 @@ rm -rf "$PKG_T"
 section "32) تثبيت إضافة برق وإزالتها — زر في رعد وأمر raad barq"
 # ══════════════════════════════════════════════════════════════════════════════
 check "barq_addon.sh: صياغة Bash سليمة" 'bash -n modules/cache_manager/barq_addon.sh'
+check "barq_addon.sh: فشل mv يستعيد الإضافة السابقة ولا يحذفها (MED-5)" \
+    'grep -qF "if ! mv -- \"\$MOD.new\" \"\$MOD\"; then" modules/cache_manager/barq_addon.sh &&
+     grep -qF "[[ -d \"\$MOD.old\" ]] && mv -- \"\$MOD.old\" \"\$MOD\"" modules/cache_manager/barq_addon.sh &&
+     ! grep -qxE "\s*mv -- \"\\\$MOD.new\" \"\\\$MOD\"" modules/cache_manager/barq_addon.sh'
 check "CommandRunner: barq_addon في القائمة البيضاء، ووسائطه ثابتة بلا رابط ولا مسار" \
     'grep -q "'"'"'barq_addon'"'"' *=> '"'"'/opt/raad/modules/cache_manager/barq_addon.sh'"'"'" dashboard/backend/src/Services/CommandRunner.php && grep -q "ADDON_ARGS   = \['"'"'install'"'"', '"'"'remove'"'"', '"'"'status'"'"'\]" dashboard/backend/src/Controllers/BarqController.php'
 check "المسار POST /api/cache/barq/addon مسجَّل، والواجهة وWHM تستدعيانه" \

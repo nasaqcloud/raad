@@ -70,6 +70,7 @@ if [[ -f "$INI_PATH" ]]; then
     INI_BAK=$(backup_file "$INI_PATH") || { log_error "فشل النسخ الاحتياطي لـ ${INI_PATH}"; exit 1; }
 else
     CREATED=1
+    backup_file "$INI_PATH"   # غير موجود: يعلن إنشاءه للتراجع من الواجهة
 fi
 
 restore_ini() {

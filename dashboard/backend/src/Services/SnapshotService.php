@@ -39,7 +39,9 @@ class SnapshotService
         ?array $allowedTargetPrefixes = null
     ) {
         $this->snapshotsDir          = rtrim($snapshotsDir, '/');
-        $this->allowedTargetPrefixes = $allowedTargetPrefixes ?? self::ALLOWED_TARGET_PREFIXES;
+        // إعدادات الويب سيرفر (ملف واحد من رعد نفسه): المزامنة تلتقط تغيّرها خلال ثوانٍ
+        $this->allowedTargetPrefixes = $allowedTargetPrefixes
+            ?? [...self::ALLOWED_TARGET_PREFIXES, Paths::installDir() . '/config/webserver.json'];
 
         if (!is_dir($this->snapshotsDir)) {
             mkdir($this->snapshotsDir, 0700, true);
@@ -149,6 +151,63 @@ class SnapshotService
         }
 
         return $resolved;
+    }
+
+    /** هل يقبل رعد الكتابة إلى هذا المسار؟ (بلا استثناء — لإظهار زر التراجع أو إخفائه) */
+    public function isRestorable(string $targetPath): bool
+    {
+        return $targetPath !== '' && !in_array('..', explode('/', $targetPath), true) && $this->isAllowedTarget($targetPath);
+    }
+
+    /** يحذف ملفاً أنشأه رعد. غائب أصلاً = نجاح. */
+    public function removeFile(string $targetPath): void
+    {
+        if (!is_dir(dirname($targetPath)) || (!file_exists($targetPath) && !is_link($targetPath))) {
+            return;
+        }
+        // المسار الفعلي بعد حلّ الروابط يجب أن يبقى ضمن القائمة، والرابط نفسه لا يُتبع
+        $this->validateTargetPath($targetPath);
+        if (is_link($targetPath) || !@unlink($targetPath)) {
+            throw new RuntimeException("Cannot remove file: {$targetPath}");
+        }
+    }
+
+    /**
+     * حالة ملف قبل لمسه (محتوى وصلاحيات) ليُعاد إن فشل التراجع في منتصفه.
+     *
+     * @return array{path: string, content: string|null, mode: int, uid: int, gid: int}
+     */
+    public function captureState(string $targetPath): array
+    {
+        $state = ['path' => $targetPath, 'content' => null, 'mode' => 0, 'uid' => 0, 'gid' => 0];
+        if (!is_file($targetPath)) {
+            return $state;
+        }
+        $path    = $this->validateTargetPath($targetPath);
+        $content = @file_get_contents($path);
+        if ($content === false) {
+            throw new RuntimeException("Cannot read file: {$targetPath}");
+        }
+        return ['path' => $path, 'content' => $content, 'mode' => fileperms($path) & 07777,
+            'uid' => (int) fileowner($path), 'gid' => (int) filegroup($path)];
+    }
+
+    /** @param array{path: string, content: string|null, mode: int, uid: int, gid: int} $state */
+    public function revertState(array $state): bool
+    {
+        if ($state['content'] === null) {
+            return !is_file($state['path']) || @unlink($state['path']);
+        }
+        $existed = is_file($state['path']);
+        if (@file_put_contents($state['path'], $state['content']) !== strlen($state['content'])) {
+            return false;
+        }
+        if (!$existed) {
+            @chown($state['path'], $state['uid']);
+            @chgrp($state['path'], $state['gid']);
+            @chmod($state['path'], $state['mode']);
+        }
+        return true;
     }
 
     private function isAllowedTarget(string $path): bool

@@ -33,6 +33,10 @@ APACHECTL="${RAAD_APACHECTL:-/usr/sbin/apachectl}"
 # ملاحظة: في cPanel سكربت restartsrv_httpd يتجاهل --reload؛ --graceful يعيد التحميل فعليًا دون قطع الاتصالات.
 HTTPD_RELOAD="${RAAD_HTTPD_RELOAD:-/scripts/restartsrv_httpd --graceful}"
 
+# ملفات بقي سطر Include لها غائبًا حتى بعد rebuildhttpdconf: لا تُعدّ تغييرًا مرة أخرى، وإلا
+# أعادت كل دورة مزامنة (15 ثانية) بناء httpd.conf وتحميل Nginx وApache بلا نهاية.
+UNINCLUDED="${RAAD_BARQ_UNINCLUDED:-${RAAD_INSTALL_DIR}/data/barq_unincluded}"
+
 # قائمة ملفات برق الموجودة فعلًا الآن (مسارات نسبية لـ $UD)
 live_list() {
     local f rel
@@ -64,7 +68,7 @@ do_check() {
     while IFS= read -r rel; do
         [[ -n "$rel" ]] || continue
         cmp -s "$STAGING/barq-apache/$rel" "$UD/$rel" || return 1
-        is_dir_included_in_httpd "$rel" || return 1
+        is_dir_included_in_httpd "$rel" || grep -qxF "$rel" "$UNINCLUDED" 2>/dev/null || return 1
     done < "$m"
     return 0
 }
@@ -126,6 +130,17 @@ do_apply() {
         else
             log_warn "برق: $EA_REBUILD غير موجود — قد تبقى قواعد Apache غير مُضمَّنة"
         fi
+    fi
+    local missing=""
+    while IFS= read -r rel; do
+        [[ -n "$rel" ]] || continue
+        is_dir_included_in_httpd "$rel" || missing+="${rel}"$'\n'
+    done < "$m"
+    if [[ -n "$missing" ]]; then
+        printf '%s' "$missing" > "$UNINCLUDED" 2>/dev/null || true
+        log_warn "برق: Apache لا يُضمّن هذه الملفات حتى بعد rebuildhttpdconf، فلا إبطال بالوسوم لها: $(tr '\n' ' ' <<< "$missing")"
+    else
+        rm -f "$UNINCLUDED"
     fi
 
     # 4) configtest ثم reload — وتراجع كامل عند الفشل.

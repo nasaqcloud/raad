@@ -73,6 +73,7 @@ if [[ -f "$MODSEC_CONF" ]]; then
 else
     MODSEC_BAK=""
     MODSEC_NEW=1
+    backup_file "$MODSEC_CONF"   # غير موجود: يعلن إنشاءه للتراجع من الواجهة
     touch "$MODSEC_CONF"
 fi
 

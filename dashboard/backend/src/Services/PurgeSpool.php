@@ -41,6 +41,7 @@ final class PurgeSpool
         private readonly string $stateDir = '/run/raad-purge',
         private readonly string $passwdFile = '/etc/passwd',
         private readonly int $strayAge = self::STRAY_AGE,
+        private readonly ?BarqPurge $barq = null,
     ) {
     }
 
@@ -151,6 +152,7 @@ final class PurgeSpool
         $hosts = is_array($req['hosts'] ?? null) ? array_slice(array_values($req['hosts']), 0, self::MAX_HOSTS) : [];
         $res = ['user' => $user, 'urls' => 0, 'deleted' => 0, 'denied' => [], 'throttled' => []];
 
+        $purged = [];
         foreach ($urls as $u) {
             if (!is_string($u)) {
                 continue;
@@ -166,6 +168,7 @@ final class PurgeSpool
                 continue;
             }
             $r = $this->purge->purgeUrl($u);
+            $purged[] = $u;
             $res['urls']++;
             $res['deleted'] += $r['deleted'];
         }
@@ -191,6 +194,16 @@ final class PurgeSpool
             $r = $this->purge->purgeHosts(array_values(array_unique($allowed)));
             $res['hosts'] = array_values(array_unique($allowed));
             $res['deleted'] += $r['deleted'];
+        }
+        // بعد فحص الملكية أعلاه فقط: لا يصل المحرك إلا رابط أو دومين يملكه صاحب الطلب
+        if ($this->barq !== null) {
+            $b = array_filter([
+                $purged !== [] ? $this->barq->urls($purged) : null,
+                $allowed !== [] ? $this->barq->hosts($res['hosts']) : null,
+            ]);
+            if ($b !== []) {
+                $res['barq'] = in_array(BarqPurge::FAILED, $b, true) ? BarqPurge::FAILED : reset($b);
+            }
         }
         $res['denied'] = array_values(array_unique($res['denied']));
         return $res;

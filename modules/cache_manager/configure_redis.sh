@@ -155,6 +155,15 @@ if [[ -z "$REDIS_CLI" ]] || ! REDISCLI_AUTH="$REDIS_PASS" "$REDIS_CLI" ping 2>/d
 fi
 log_info "${REDIS_SVC} يستجيب لـ PING ✔"
 
+# ── برق: كلمة المرور الجديدة تصل إلى barq.yaml وإلا رد Redis بـ NOAUTH ─────
+# فتحوّل برق إلى BYPASS دائم بصمت (/health يعيد 200 مع store:down).
+if barq_sync_redis_url; then
+    log_info "برق: حُدِّث عنوان Redis في barq.yaml بكلمة المرور الحالية"
+    if systemctl is-active --quiet barq-engine 2>/dev/null; then
+        systemctl restart barq-engine || log_warn "برق: تعذّرت إعادة تشغيل barq-engine — أعد تشغيله يدويًا"
+    fi
+fi
+
 # ── جلسات PHP لا تُنقل إلى Redis على مستوى السيرفر (استضافة مشتركة) ───────────
 # كان هذا السكربت يكتب zz-raad-redis-session.ini لكل إصدار PHP: كل المواقع تحفظ جلساتها
 # في قاعدة Redis رقم 1 نفسها بكلمة مرور واحدة يقرؤها أي موقع بـ ini_get('session.save_path').

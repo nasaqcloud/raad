@@ -103,7 +103,7 @@ class CacheController
         // تحليل output السكربت للعرض في الواجهة
         $flushed = [];
         foreach (explode("\n", $result['output']) as $line) {
-            if (preg_match('/^(fastcgi|redis|opcache[^:]*|warm): (.+)$/', trim($line), $m)) {
+            if (preg_match('/^(fastcgi|barq|redis|opcache[^:]*|warm): (.+)$/', trim($line), $m)) {
                 $flushed[$m[1]] = $m[2];
             }
         }

@@ -109,6 +109,8 @@ ensure_static_files() {
 inputs_unchanged() {
     local cur saved age
     [[ -f "$INPUTS_FILE" ]] || return 1
+    # ملف الحالة مفقود (حُذف أو فشلت كتابته): الواجهة بلا حالة حتى التوليد الإجباري — نولّد الآن
+    [[ -f "$STATE_FILE" ]] || return 1
     age=$(( $(date +%s) - $(stat -c %Y "$INPUTS_FILE" 2>/dev/null || echo 0) ))
     (( age >= 0 && age < FULL_SYNC_SECS )) || return 1
     cur=$(RAAD_NGINX_VERSION="$(nginx_version)" "$PHP" "$GENERATOR" inputs 2>/dev/null) || return 1
@@ -334,8 +336,12 @@ csf_off() {
 
 do_enable() {
     START_ALLOWED=0 # من يفعّل النمط ينقل Apache ثم يشغّل Nginx بنفسه
+    local was_on=0
+    [[ -f "$CRON_FILE" ]] && was_on=1
     set_aside_other_confs
-    do_apply 0 || { restore_other_confs; return 1; }
+    # إعادة تفعيل نمط يعمل: ما نُقل جانبًا (default.conf…) يبقى جانبًا، فعودته تكرّر
+    # default_server مع raad.conf القائم وتُسقط nginx -t
+    do_apply 0 || { [[ $was_on -eq 1 ]] || restore_other_confs; return 1; }
     install_cron
     hooks_on
     chkservd_on
@@ -364,6 +370,10 @@ do_purge() {
     done
     if svc is-active --quiet nginx; then svc reload nginx; fi
     log_info "✔ كاش Nginx مُسح"
+    # صفحات الدومينات المفعَّلة لبرق في كاش المحرك لا في كاش Nginx
+    if [[ -f "${RAAD_BARQ_YAML:-/etc/barq/barq.yaml}" ]]; then
+        "${SCRIPT_DIR}/../cache_manager/cache_purge.sh" barq || return 1
+    fi
 }
 
 # ── التنفيذ ───────────────────────────────────────────────────────────────

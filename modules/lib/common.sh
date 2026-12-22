@@ -52,9 +52,13 @@ log_section() {
 
 # إنشاء نسخة احتياطية من ملف قبل التعديل عليه
 # يُعيد مسار النسخة الاحتياطية أو سلسلة فارغة
+# ملف غير موجود: يُعلَن أنه سيُنشأ (@@RAAD_CREATED@@) كي يحذفه زر «تراجع» — وإلا بقي وقال الزر «نجح»
 backup_file() {
     local file="$1"
-    [[ -f "$file" ]] || return 0
+    if [[ ! -f "$file" ]]; then
+        [[ -e "$file" || -L "$file" ]] || echo "@@RAAD_CREATED@@ ${file}" >&2
+        return 0
+    fi
 
     mkdir -p "$RAAD_SNAPSHOTS_DIR"
     local dest n=1
@@ -99,7 +103,13 @@ restore_specific_backup() {
         return 1
     fi
 
-    cp -a "$real_snap" "$target" && log_info "Restored: $real_snap → $target"
+    # النسخة 0600 (قد تحمل كلمات مرور): فوق ملف قائم نستعيد المحتوى وحده ونُبقي صلاحياته
+    # ومالكه — cp -a كان يجعل my.cnf المستعاد 0600 فلا يقرؤه MySQL ويقلع بالافتراضيات.
+    if [[ -f "$target" ]]; then
+        cp --no-preserve=mode,ownership "$real_snap" "$target"
+    else
+        cp -a "$real_snap" "$target"
+    fi && log_info "Restored: $real_snap → $target"
 }
 
 # ── Template Rendering ─────────────────────────────────────────────────────
@@ -466,9 +476,7 @@ RAAD_TRACKED_FILES=()
 
 track_file() {
     local f="$1" bak=""
-    if [[ -f "$f" ]]; then
-        bak=$(backup_file "$f") || return 1
-    fi
+    bak=$(backup_file "$f") || return 1
     RAAD_TRACKED_FILES+=("${bak}|${f}")
 }
 
@@ -710,6 +718,57 @@ raad_redis_password() {
             return 0
         fi
     done
+}
+
+# ── برق ↔ Redis ──────────────────────────────────────────────────────────────
+# برق في قاعدة مستقلة (/2): «تفريغ الكاش» في رعد ينفّذ FLUSHDB على القاعدة 0
+# (كاش كائنات ووردبريس) وكان يمسح فهرس برق معه. وكلمة المرور من requirepass إن
+# وُجدت — بدونها يرد Redis بـ NOAUTH فيتحول برق إلى BYPASS دائم.
+BARQ_REDIS_DB="${RAAD_BARQ_REDIS_DB:-2}"
+
+# ترميز URL لكلمة المرور (requirepass قد يحوي أي محرف إن ضبطه المدير يدويًا)
+raad_urlencode() {
+    local LC_ALL=C   # بايت بايت: é في UTF-8 هي %C3%A9 لا %E9
+    local s="$1" out="" c i n
+    for (( i=0; i<${#s}; i++ )); do
+        c="${s:i:1}"
+        case "$c" in
+            [A-Za-z0-9._~-]) out+="$c" ;;
+            *) printf -v n '%d' "'$c"; printf -v c '%%%02X' $(( n & 255 )); out+="$c" ;;
+        esac
+    done
+    printf '%s' "$out"
+}
+
+barq_redis_url() {
+    local pass BARQ_REDIS_DB="${1:-$BARQ_REDIS_DB}"
+    pass="$(raad_redis_password 2>/dev/null || true)"
+    if [[ -n "$pass" ]]; then
+        printf 'redis://:%s@127.0.0.1:6379/%s' "$(raad_urlencode "$pass")" "$BARQ_REDIS_DB"
+    else
+        printf 'redis://127.0.0.1:6379/%s' "$BARQ_REDIS_DB"
+    fi
+}
+
+# يضبط store.redis في barq.yaml على العنوان الصحيح. rc 0 = تغيّر (يحتاج إعادة
+# تشغيل المحرك)، rc 1 = كما هو أو لا barq.yaml.
+# عنوان وضعه المدير بنفسه (socket، منفذ أو خادم آخر، مستخدم ACL) لا يُمَس؛ وقاعدة اختارها
+# غير 0 تبقى وتُحدَّث كلمة المرور وحدها.
+barq_sync_redis_url() {
+    local yaml="${1:-${RAAD_BARQ_YAML:-/etc/barq/barq.yaml}}" want cur db=""
+    [[ -f "$yaml" ]] || return 1
+    cur="$(sed -n 's/^[[:space:]]*redis:[[:space:]]*"\{0,1\}\([^"[:space:]]*\)"\{0,1\}[[:space:]]*$/\1/p' "$yaml" | head -1)"
+    if [[ -n "$cur" ]]; then
+        [[ "$cur" =~ ^redis://(:[^@]*@)?(127\.0\.0\.1|localhost):6379(/([0-9]*))?$ ]] || return 1
+        db="${BASH_REMATCH[4]}"
+        [[ "$db" == 0 ]] && db=""
+    fi
+    want="$(barq_redis_url "$db")"
+    [[ "$cur" == "$want" ]] && return 1
+    backup_file "$yaml" >/dev/null || return 1
+    # want من [A-Za-z0-9%:/@.~_-] فقط — لا | ولا & يكسران sed
+    sed -i "s|^\([[:space:]]*\)redis:.*|\1redis: \"$want\"|" "$yaml"
+    return 0
 }
 
 # ── Service Management ─────────────────────────────────────────────────────

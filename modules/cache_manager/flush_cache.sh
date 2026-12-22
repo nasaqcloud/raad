@@ -73,6 +73,14 @@ if [[ $FLUSH_FASTCGI -eq 1 ]]; then
     fi
 fi
 
+# ── كاش صفحات برق (إضافة اختيارية): الدومينات المفعَّلة له لا تمر على كاش Nginx أعلاه ──
+if [[ $FLUSH_FASTCGI -eq 1 && -f "${RAAD_BARQ_YAML:-/etc/barq/barq.yaml}" ]]; then
+    BARQ_OUT=$("$(dirname "$0")/cache_purge.sh" barq) || EXIT_CODE=1
+    BARQ_OUT=$(grep -m1 '^barq: ' <<< "$BARQ_OUT" || echo "barq: failed")
+    echo "$BARQ_OUT"
+    log_info "كاش صفحات برق: ${BARQ_OUT#barq: }"
+fi
+
 # ── تفريغ Redis ───────────────────────────────────────────────────────────
 if [[ $FLUSH_REDIS -eq 1 ]]; then
     # requirepass مُفعَّل (configure_redis.sh) — بدون مصادقة يرد Redis بـ NOAUTH دائماً

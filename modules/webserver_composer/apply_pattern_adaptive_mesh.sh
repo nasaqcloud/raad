@@ -23,8 +23,9 @@ source "$(dirname "$0")/../lib/common.sh"
 require_root
 require_no_proxy_conflict
 
-# نمط تجريبي: يلغي أولًا مزامنة نمط nginx_apache كي لا يتعارض default_server الخاص به
-"$(dirname "$0")/nginx_sync.sh" disable >/dev/null 2>&1 || true
+# لا تعطيل لـ nginx_sync هنا: كل سكربت نمط بديل يعطّله بنفسه عند الانتقال الفعلي.
+# تعطيله قبل التقييم (حتى 3.1.0) كان يحذف raad.conf ثم يخرج «لا حاجة للتغيير» إن
+# بقي nginx_apache هو الأفضل — فتبقى Nginx بلا إعداد وكل المواقع معطلة.
 
 log_section "Adaptive Mesh — اختيار النمط الأمثل تلقائياً"
 

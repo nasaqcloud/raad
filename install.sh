@@ -403,6 +403,11 @@ if [[ "$(cat "${INSTALL_DIR}/data/current_pattern" 2>/dev/null || true)" == "ngi
         || log_warn "تعذّر تحديث إعداد Nginx — الإعداد السابق ما زال يعمل (راجع ${INSTALL_DIR}/data/webserver_state.json)"
 fi
 
+# الحزمة العامة لا تحمل برق، فإصلاحات سكربتاته ومحركه وbarq.yaml لا تصل إلا بأمره
+if [[ -d "${INSTALL_DIR}/modules/barq" ]]; then
+    log_warn "برق مثبَّت: تحديث رعد لا يحدّثه. لتصل إصلاحاته شغّل: raad barq install"
+fi
+
 echo
 log_section "التثبيت اكتمل بنجاح"
 log_info "الإصدار: v${VERSION}"

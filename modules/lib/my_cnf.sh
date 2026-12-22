@@ -165,6 +165,7 @@ mc_backup_all() {
     else
         MC_RAAD_CREATED=1
         MC_RAAD_BAK=""
+        backup_file "$MC_RAAD_CNF"   # غير موجود: يعلن إنشاءه للتراجع من الواجهة
     fi
     return 0
 }
@@ -315,7 +316,12 @@ mc_apply_dynamic() {
 # إعادة تشغيل بطلب صريح فقط + انتظار عودة الخدمة، وإلا استعادة وإعادة تشغيل ثانية
 mc_restart_verified() {
     local svc waited=0
-    svc=$(mc_service) || { mc_bad "لا خدمة MariaDB/MySQL نشطة — لا إعادة تشغيل"; return 1; }
+    # الخدمة التي فشلت إعادة تشغيلها ليست «نشطة»: نتذكّر اسمها، وإلا لا تُطلب إعادة التشغيل
+    # الثانية بعد استعادة الإعداد وتبقى قاعدة البيانات متوقفة.
+    svc=$(mc_service) || svc="${MC_RESTART_SVC:-}"
+    [[ -n "$svc" ]] || { mc_bad "لا خدمة MariaDB/MySQL نشطة — لا إعادة تشغيل"; return 1; }
+    MC_RESTART_SVC="$svc"
+    "$MC_SYSTEMCTL" reset-failed "$svc" >/dev/null 2>&1 || true
     mc_say "→ ${MC_SYSTEMCTL} restart ${svc}"
     if ! "$MC_SYSTEMCTL" restart "$svc" >/dev/null 2>&1; then
         mc_bad "فشل أمر إعادة التشغيل"

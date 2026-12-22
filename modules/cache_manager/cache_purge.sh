@@ -4,6 +4,7 @@
 #
 #    cache_purge.sh url <url> [<url>...]     مسح روابط بعينها («.../blog/*» = كل ما تحت /blog/)
 #    cache_purge.sh domain <domain> [/prefix]
+#    cache_purge.sh barq                     كل كاش محرك برق
 #    cache_purge.sh spool                    طلبات إضافة ووردبريس من /var/spool/raad-purge
 #
 #  المنطق كله في cache_purge.php (CachePurge + PurgeSpool) — هنا root وPHP فقط.

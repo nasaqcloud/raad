@@ -29,6 +29,13 @@ SYNC_ENABLED=0
 rollback_all() {
     log_warn "جارٍ التراجع الكامل..."
     echo "$OLD_PATTERN" > "$PATTERN_FILE"
+    # النمط كان مفعّلًا أصلًا وApache على منفذيه: «كما كان» تعني المزامنة عاملة وNginx يخدم.
+    # تعطيلها هنا كان يحذف raad.conf والـ cron، فتسقط كل المواقع عند أول reload أو إقلاع.
+    if [[ "$OLD_PATTERN" == "nginx_apache" && $PORTS_CHANGED -eq 0 ]]; then
+        restore_tracked_files
+        systemctl start nginx 2>/dev/null || log_error "فشل تشغيل Nginx بعد التراجع — تدخل يدوي مطلوب"
+        return 0
+    fi
     if [[ $SYNC_ENABLED -eq 1 ]]; then
         "$SYNC" disable || log_error "فشل تعطيل مزامنة Nginx"
     fi

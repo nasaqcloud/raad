@@ -29,13 +29,13 @@ esac
 
 # del_found <find-args...> — يحذف ما تطابقه find (ملفات عادية فقط) ويطبع العدد والحجم
 del_found() {
-    local n=0 bytes=0 size f
-    while IFS= read -r -d '' f; do
-        size=$(stat -c %s "$f" 2>/dev/null || echo 0)
-        if rm -f -- "$f" 2>/dev/null; then
-            n=$((n + 1)); bytes=$((bytes + size))
-        fi
-    done < <(find "$@" 2>/dev/null)
+    # الحذف داخل find نفسه: unlinkat من واصف المجلد الذي فُحص. «rm بالمسار» بعد الفحص كان
+    # يتيح لمستخدم أن يبدّل مجلده في /tmp برابط إلى /etc بين الخطوتين فيحذف root ملفات النظام.
+    # -delete يعني -depth فلا يعمل معه -prune: الاستثناء بـ -not -path.
+    local n=0 bytes=0 size
+    while read -r size; do
+        n=$((n + 1)); bytes=$((bytes + size))
+    done < <(find "$@" -delete -printf '%s\n' 2>/dev/null)
     log_info "✔ حُذف ${n} ملف — $((bytes / 1048576)) MB"
 }
 
@@ -54,19 +54,18 @@ case "$TARGET" in
         mapfile -d '' dirs < <(existing "${R}/var/log" "${R}/usr/local/cpanel/logs/archive")
         [[ ${#dirs[@]} -gt 0 ]] || { log_info "لا مجلدات سجلات"; exit 0; }
         del_found "${dirs[@]}" -xdev -type f -mtime +7 \
-            -regextype posix-extended -regex '.*(\.(gz|xz|bz2|zst)|[-.][0-9]{8}|\.[0-9]+)$' -print0 ;;
+            -regextype posix-extended -regex '.*(\.(gz|xz|bz2|zst)|[-.][0-9]{8}|\.[0-9]+)$' ;;
     tmp)
         mapfile -d '' dirs < <(existing "${R}/tmp" "${R}/var/tmp")
         [[ ${#dirs[@]} -gt 0 ]] || { log_info "لا مجلدات مؤقتة"; exit 0; }
-        del_found "${dirs[@]}" -xdev \( -type d -name 'systemd-private-*' -prune \) -o \
-            \( -type f -atime +10 -mtime +10 -print0 \) ;;
+        del_found "${dirs[@]}" -xdev -type f -atime +10 -mtime +10 -not -path '*/systemd-private-*/*' ;;
     core_dumps)
         mapfile -d '' dirs < <(existing "${R}/var/lib/systemd/coredump")
         [[ ${#dirs[@]} -gt 0 ]] || { log_info "لا تفريغات انهيار"; exit 0; }
-        del_found "${dirs[@]}" -xdev -type f -print0 ;;
+        del_found "${dirs[@]}" -xdev -type f ;;
     raad_snapshots)
         mapfile -d '' dirs < <(existing "${RAAD_SNAPSHOTS_DIR}")
         [[ ${#dirs[@]} -gt 0 ]] || { log_info "لا نسخ"; exit 0; }
-        del_found "${dirs[@]}" -xdev -type f -mtime +30 -print0 ;;
+        del_found "${dirs[@]}" -xdev -type f -mtime +30 ;;
 esac
 exit 0

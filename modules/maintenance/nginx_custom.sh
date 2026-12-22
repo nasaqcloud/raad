@@ -35,6 +35,8 @@ HAD=0
 if [[ -f "$TARGET" ]]; then
     HAD=1
     BAK=$(backup_file "$TARGET") || { log_error "تعذّر أخذ نسخة احتياطية — لم يُغيَّر شيء"; exit 1; }
+else
+    backup_file "$TARGET"   # غير موجود: يعلن إنشاءه للتراجع من الواجهة
 fi
 
 install -m 0644 "$SRC" "$TARGET" || { log_error "تعذّرت كتابة ${TARGET}"; exit 1; }

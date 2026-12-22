@@ -2787,7 +2787,11 @@ async function onBarqHostToggle(e) {
     try {
         const r = await API.setBarqHost(domain, want);
         if (r?.error) showToast(r.error, 'error', 9000);
-        else showToast(want ? t('برق مُفعَّل على {0}', domain) : t('برق مُعطَّل على {0}', domain), 'success');
+        else {
+            showToast(want ? t('برق مُفعَّل على {0}', domain) : t('برق مُعطَّل على {0}', domain), 'success');
+            // ملاحظات لا تمنع التفعيل (لا «كاش نسق»، إضافة كاش أخرى، ليس ووردبريس)
+            for (const w of (Array.isArray(r?.warnings) ? r.warnings : [])) showToast(w, 'warning', 15000);
+        }
     } catch (err) {
         showToast(t('فشل: {0}', err.message), 'error', 9000);
     } finally {
@@ -6705,7 +6709,7 @@ async function loadChangeLog() {
                 }</td>
                 <td>${entry.can_rollback
                     ? `<button class="btn btn-ghost btn-sm" onclick="window._rollback(${rollbackId})">${t('تراجع')}</button>`
-                    : '—'
+                    : `<span title="${escapeHtml(entry.rollback_note || '')}">—</span>`
                 }</td>
             </tr>`;
         }).join('');
@@ -6715,12 +6719,14 @@ async function loadChangeLog() {
 }
 
 window._rollback = async (id) => {
-    const confirmed = await showConfirm(t('تراجع عن التغيير'), t('سيتم استعادة الإعداد السابق باستخدام النسخة الاحتياطية المحفوظة.'));
+    const confirmed = await showConfirm(t('تراجع عن التغيير'), t('ستُستعاد الملفات التي عدّلها هذا الإجراء وتُحذف التي أنشأها. إن فشل اختبار الإعداد لا يتغيّر شيء.'));
     if (!confirmed) return;
 
     try {
-        await API.rollback(id);
-        showToast(t('تم التراجع عن التغيير بنجاح'), 'success');
+        const res = await API.rollback(id);
+        const notes = res?.notes || [];
+        // ما لم يُعَد يظهر للمدير بدل «نجح» مطلقة
+        showToast([t('تم التراجع عن التغيير بنجاح'), ...notes].join(' · '), notes.length ? 'warn' : 'success');
         loadChangeLog();
     } catch (err) {
         showToast(t('فشل التراجع: {0}', err.message), 'error');

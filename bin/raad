@@ -32,7 +32,7 @@ run_quiet() {
     log=$(mktemp)
     run "$@" >"$log" 2>&1 || rc=$?
     if [[ $rc -ne 0 ]]; then
-        grep -v -e '@@RAAD_BACKUP@@' -e 'Backup: ' "$log" >&2 || true
+        grep -v -e '@@RAAD_BACKUP@@' -e '@@RAAD_CREATED@@' -e 'Backup: ' "$log" >&2 || true
     fi
     rm -f "$log"
     return "$rc"

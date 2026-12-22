@@ -50,6 +50,7 @@ apply_for_version() {
     mkdir -p "$ini_dir"
     local ini_file="${ini_dir}/zz-raad-apcu.ini"
 
+    backup_file "$ini_file" >/dev/null || return 1
     cat > "$ini_file" <<EOF
 ; Raad — APCu Tuning (auto-generated)
 apc.enabled=1

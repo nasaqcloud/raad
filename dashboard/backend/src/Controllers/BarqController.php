@@ -45,6 +45,9 @@ class BarqController
     /** بادئة صفوف التفعيل لكل دومين في current_config */
     public const HOST_PREFIX = 'barq_host_';
 
+    /** أقل إصدار من الإضافة يحمل ما يعتمد عليه هذا الرعد. تحديث رعد لا يحدّث الإضافة */
+    public const MIN_ADDON = '0.11.2-beta';
+
     private DB $db;
     private ?CommandRunner $runner;
     private string $installDir;
@@ -65,6 +68,11 @@ class BarqController
     public static function addonInstalled(string $installDir): bool
     {
         return is_file(rtrim($installDir, '/') . '/modules/barq/barq_ctl.sh');
+    }
+
+    public static function addonOutdated(?string $version): bool
+    {
+        return $version === null || !preg_match('/^\d/', $version) || version_compare($version, self::MIN_ADDON, '<');
     }
 
     private function requireAddon(): void
@@ -115,10 +123,15 @@ class BarqController
             'pattern'   => $this->currentPattern(),
             // تُقال في الواجهة حرفيًا — لا تُخفَّف
             'notes'     => [
+                ...(self::addonOutdated($this->addonVersion()) ? [
+                    Lang::t('إضافة برق المثبَّتة أقدم من هذا الإصدار من رعد، وإصلاحاتها لا تصل بتحديث رعد وحده. حدّثها بالأمر: raad barq install'),
+                ] : []),
                 Lang::t('برق جديد وغير مُجرَّب تحت حمل على هذا السيرفر. ابدأ بدومين واحد وراقب.'),
                 Lang::t('سقوط المحرك لا يُسقط أي موقع: Nginx يحوّل الطلب إلى Apache مباشرةً بمنفذه الصحيح (HTTPS إلى المنفذ الآمن)، والتحويل يحدث في أقل من ميلي ثانية.'),
-                Lang::t('الإبطال بالوسوم يحتاج إضافة «كاش نسق» مثبَّتة على الموقع. وهي غير مثبَّتة على أي موقع هنا بعد، فالكاش يعمل بالمدة (TTL) وحدها: مقال تُعدّله يبقى قديمًا حتى تنتهي مدته.'),
-                Lang::t('برق كاش صفحات ولا يشترط ووردبريس: موقع PHP عادي يُكاش كذلك. غير القابل للكاش (تسجيل دخول، سلة، لوحة إدارة) يُمرَّر دائمًا.'),
+                Lang::t('التحديث الفوري عند تعديل المحتوى يحتاج إضافة «كاش نسق» على الموقع. بدونها تتحدث الصفحات بانتهاء مدتها: دقيقة للرئيسية، ودقيقتان للتصنيفات، وحتى 6 ساعات للمقالات.'),
+                Lang::t('إضافة كاش صفحات أخرى على الموقع (WP Rocket وLiteSpeed Cache وW3 Total Cache…) لا تتعارض مع برق لكن مسحها لكاشها لا يصل إليه. عطّلها واستعمل «كاش نسق».'),
+                Lang::t('للجوال نسخته المستقلة (بتصنيف wp_is_mobile نفسه)، فالقوالب التي تعرض صفحة مختلفة للجوال تعمل كما هي.'),
+                Lang::t('برق كاش صفحات ولا يشترط ووردبريس: موقع PHP عادي يُكاش كذلك. غير القابل للكاش (تسجيل دخول، سلة، لوحة إدارة، جلسات PHP وLaravel وJoomla وغيرها، وأي صفحة تُرسل Set-Cookie أو Cache-Control: private) يُمرَّر دائمًا.'),
                 Lang::t('للإيقاف الفوري لكل المواقع بلا انتظار توليد ولا إعادة تحميل: مفتاح الطوارئ أدناه (/etc/barq/disabled).'),
             ],
         ];
@@ -151,6 +164,7 @@ class BarqController
 
         $key      = self::HOST_PREFIX . $domain;
         $previous = $this->db->getConfig($key);
+        $notes    = [];
 
         if ($enabled) {
             // فحص قبلي: وحدتا Apache والسرّ. ناقصة ⇒ رفض صريح لا تعطيل صامت —
@@ -169,6 +183,7 @@ class BarqController
                     'error'   => Lang::t("تعذّر تفعيل برق على {0}:\n{1}", $domain, self::tail((string) ($pre['output'] ?? ''))),
                 ];
             }
+            $notes = self::notes((string) ($pre['output'] ?? ''));
         }
 
         // السكربت لا يكتب في القاعدة: نكتب هنا ثم نُطبّق، ونعيد القيمة السابقة
@@ -206,10 +221,38 @@ class BarqController
         }
 
         return array_merge($result, [
-            'success' => true,
-            'domain'  => $domain,
-            'enabled' => $enabled,
+            'success'  => true,
+            'domain'   => $domain,
+            'enabled'  => $enabled,
+            'warnings' => $notes,
         ]);
+    }
+
+    /**
+     * ملاحظات preflight التي لا تمنع التفعيل (@@BARQ_NOTE@@ <code> [وسيط]) — أكواد ثابتة
+     * تُترجم هنا، والواجهة تعرضها بعد التفعيل. كود غير معروف يُتجاهل (لا نص حر من السكربت).
+     *
+     * @return list<string>
+     */
+    public static function notes(string $output): array
+    {
+        $out = [];
+        foreach (explode("\n", $output) as $line) {
+            if (!preg_match('/^@@BARQ_NOTE@@ ([a-z_]+)(?: (.{1,64}))?$/', trim($line), $m)) {
+                continue;
+            }
+            $arg = preg_replace('/[^A-Za-z0-9 ._-]/', '', $m[2] ?? '');
+            $msg = match ($m[1]) {
+                'not_wordpress' => Lang::t('الموقع ليس ووردبريس: برق صُمِّم لووردبريس، وفي غيره لا تُتخطّى إلا صفحات تُرسل Set-Cookie أو Cache-Control: private أو تحمل كوكي جلسة معروفًا. راقب الموقع بعد التفعيل.'),
+                'no_nasaq'      => Lang::t('إضافة «كاش نسق» غير مثبّتة: لن تتحدث الصفحات فور التعديل، بل بعد انتهاء مدتها (دقيقة للرئيسية وحتى 6 ساعات للمقالات). ثبّتها للتحديث الفوري.'),
+                'other_cache'   => Lang::t('إضافة كاش صفحات أخرى مفعّلة ({0}): مسحها لكاشها لا يصل إلى برق، فيتأخر ظهور التعديلات. عطّلها واستعمل «كاش نسق» بدلًا منها.', $arg !== '' ? $arg : 'advanced-cache.php'),
+                default         => null,
+            };
+            if ($msg !== null && !in_array($msg, $out, true)) {
+                $out[] = $msg;
+            }
+        }
+        return $out;
     }
 
     /**

@@ -109,7 +109,7 @@ final class SecurityBaseline
             'default' => true,
             'risky'   => false,
             'reason'  => 'في نمط Apache وحده لا يوجد Nginx يطبّق البنود. يُكتب الإعداد في'
-                . ' /etc/apache2/conf.d/userdata/{std,ssl}/2_4/<user>/<domain>/ ثم /scripts/ea-rebuildhttpdconf —'
+                . ' /etc/apache2/conf.d/userdata/{std,ssl}/2_4/<user>/<domain>/ ثم /scripts/rebuildhttpdconf —'
                 . ' الطريق الوحيد الذي يحترمه cPanel عبر التحديثات. لا يُلمس httpd.conf ولا /var/cpanel/userdata.',
             'breaks'  => 'لا شيء: نفس قواعد Nginx بصيغة Apache. يُتخطّى تلقائياً حين يكون نمط Nginx مفعَّلاً.',
         ],
@@ -283,7 +283,7 @@ final class SecurityBaseline
                     $nginxOn === true ? Lang::t('غير منطبق (نمط Nginx مفعَّل)') : Lang::t('يُفحَص عند التطبيق'),
                     $nginxOn === true ? Lang::t('غير منطبق') : Lang::t('ملف include لكل موقع (std و ssl)'),
                     $nginxOn === true ? 'skipped' : 'unknown',
-                    Lang::t('يُكتب في /etc/apache2/conf.d/userdata/{std,ssl}/2_4/<user>/<domain>/raad-hardening.conf ثم /scripts/ea-rebuildhttpdconf. لا يُلمس httpd.conf: cPanel يُعيد توليده.'),
+                    Lang::t('يُكتب في /etc/apache2/conf.d/userdata/{std,ssl}/2_4/<user>/<domain>/raad-hardening.conf ثم /scripts/rebuildhttpdconf. لا يُلمس httpd.conf: cPanel يُعيد توليده.'),
                 ],
                 default => ['—', '—', 'unknown', null],
             };
@@ -314,7 +314,7 @@ final class SecurityBaseline
             'changes'        => count($needs),
             'risk'           => self::risk($level, $items),
             'nginx_active'   => $nginxOn,
-            'reversible'     => Lang::t('كل ملف يُعدَّل تُؤخَذ له نسخة احتياطية (علامة @@RAAD_BACKUP@@) ويمكن التراجع عن العملية كاملة من سجل التغييرات.'),
+            'reversible'     => Lang::t('كل ملف يُعدَّل تُؤخَذ له نسخة احتياطية. ويمكن التراجع من سجل التغييرات، إلا إن شمل الإجراء wp-config.php: يُستعاد يدوياً من نسخته.'),
             'cache_warning'  => Lang::t('بعد أي إجراء أمني: فرّغ كاش Nginx ثم تحقق بطلب جديد — الملف المحذوف أو المحجوب يظل يُخدَم من الكاش وأنت تظنه زال.'),
             'not_protected'  => [
                 Lang::t('لا يكشف باباً خلفياً مكتوباً داخل كود إضافة أو قالب.'),
