@@ -60,3 +60,47 @@ $d = barq_decision($s, [
 ok(array_column($d['apache_files'], 'rel') === [
     'std/2_4/bob/addon.main.test/barq.conf', 'ssl/2_4/bob/addon.main.test/barq.conf', 'std/2_4/eve/nossl.test/barq.conf',
 ], 'دومين إضافي ⇒ مجلد الـ vhost الفعلي، وبلا SSL ⇒ ملف std وحده');
+
+// ── عزل المواقع (ADR-011 في برق): socket، وإثبات مشتق لكل اسم ─────────────────────────────────────────
+$sec = str_repeat('A', 43);
+$old = str_repeat('B', 43);
+$engine = static fn(string $extra): string => "engine:\n  serve_origin_secret: \"$sec\"\n$extra";
+$decide = static function (string $yaml, ?string $prev = null) use ($s, $v, $main, $db, $tmp): array {
+    file_put_contents($tmp . '/barq.yaml', $yaml);
+    @unlink($tmp . '/prev');
+    if ($prev !== null) {
+        file_put_contents($tmp . '/prev', $prev . "\n");
+    }
+    return barq_decision($s, [$v(8080, ['nossl.test', 'www.nossl.test'])], 8080, 8443, $main, $db, $tmp . '/barq.yaml', $tmp . '/prev', $tmp . '/ud');
+};
+$apache = static fn(array $d): string => barq_apache_conf($d['apache_secrets'], $d['apache_files'][0]['names']);
+$has = static fn(string $conf, string $value): bool => str_contains($conf, "SetEnvIf Barq-Proof    \"^$value\$\" BARQ_EDGE=1")
+    && str_contains($conf, "SetEnvIf Barq-Internal \"^$value\$\" BARQ_INTERNAL=1")
+    && str_contains($conf, "req_novary('Barq-Proof') == '$value'");
+
+// القيمة المرجعية محسوبة خارج PHP: printf 'barq-origin:v1:nossl.test' | openssl dgst -sha256 -hmac AAAA…(43)
+ok(barq_site_secret($sec, 'NoSSL.test') === 'e83bd5b3f3157e1e973c1937184eec8527620d6b3c9bdf936a9595b8a3aa0846', 'المعادلة تطابق serve.SiteSecret في المحرك');
+
+$d = $decide($engine("  serve_listen: 127.0.0.1:7080\n"));
+ok($d['engine_addr'] === '127.0.0.1:7080' && $d['secret_scope'] === 'shared' && !$d['rotating'], 'إعداد قديم: منفذ وسرّ مشترك كما كان');
+ok($has($apache($d), $sec), 'إعداد قديم: Apache يقبل السرّ المشترك');
+
+$iso = $engine("  serve_listen: \"unix:/run/barq-front/serve.sock\"\n  serve_origin_secret_scope: site\n");
+$d = $decide($iso);
+$conf = $apache($d);
+ok($d['engine_addr'] === 'unix:/run/barq-front/serve.sock'
+    && str_contains(barq_servers_conf($d, '', false), 'server unix:/run/barq-front/serve.sock max_fails=2'), 'معزول: Nginx يتصل بـ socket المحرك من barq.yaml');
+ok($has($conf, barq_site_secret($sec, 'nossl.test')) && $has($conf, barq_site_secret($sec, 'www.nossl.test')), 'معزول: قيمة لكل اسم من أسماء الموقع');
+ok(!str_contains($conf, $sec), 'معزول: السرّ الأصلي لا يظهر في ملف Apache');
+ok(!str_contains($conf, "req('"), 'لا req() في الشرط: كانت تضيف Vary: Barq-Proof إلى رد الزائر');
+
+$conf = $apache($d = $decide($engine("  serve_listen: 127.0.0.1:7080\n"), "site:$sec"));
+ok($d['rotating'] && $has($conf, $sec) && $has($conf, barq_site_secret($sec, 'nossl.test')), 'انتقال (١): القديم سارٍ والمشتق مقبول قبل تبديل المحرك');
+$conf = $apache($decide($iso, "shared:$sec"));
+ok($has($conf, $sec) && $has($conf, barq_site_secret($sec, 'nossl.test')), 'انتقال (٢): المشتق سارٍ والمشترك ما زال مقبولًا');
+$conf = $apache($decide($iso, $old));
+ok($has($conf, barq_site_secret($old, 'nossl.test')) && !str_contains($conf, $old), 'تدوير في الوضع المعزول: القديم مقبول بقيمته المشتقة لا كما هو');
+ok(!$decide($iso, "site:$sec")['rotating'], 'إضافي مطابق للحالي لا يُعد تدويرًا');
+ok(barq_engine_socket($tmp . '/none') === null && $decide($engine("  serve_listen: \"unix:/run/x;evil\"\n"))['engine_addr'] === '127.0.0.1:7080',
+    'مسار socket بمحارف تكسر إعداد Nginx يُتجاهل');
+ok(!str_contains((string) json_encode(barq_public($d)), $sec), 'قرار برق العام لا يحمل السرّ');

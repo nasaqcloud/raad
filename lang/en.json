@@ -1473,7 +1473,7 @@
  "عناوين مفحوصة": "Addresses scanned",
  "عند نشر مقال أو تعديله، أو تغيّر مخزون منتج، أو موافقة على تعليق، تُمسح صفحاته من كاش Nginx خلال ثوانٍ. ": "When a post is published or edited, a product's stock changes, or a comment is approved, its pages are purged from the Nginx cache within seconds. ",
  "عنوان الصفحة (title) مختلف لـ«{0}» — بصمة التمويه": "The page title differs for «{0}» — the signature of cloaking",
- "عنوان المحرك الذي يمرّر إليه Nginx طلبات الدومينات المفعَّلة. يبقى على 127.0.0.1 دائمًا تقريبًا: المحرك خدمة محلية، والاستماع على عنوان عام يفتح الكاش للإنترنت. المنفذ الافتراضي 7080.": "The engine address Nginx passes the enabled domains' requests to. It almost always stays on 127.0.0.1: the engine is a local service, and listening on a public address exposes the cache to the internet. The default port is 7080.",
+ "عنوان المحرك الذي يمرّر إليه Nginx طلبات الدومينات المفعَّلة. يبقى على 127.0.0.1 دائمًا تقريبًا: المحرك خدمة محلية، والاستماع على عنوان عام يفتح الكاش للإنترنت. المنفذ الافتراضي 7080. يُتجاهل حين يستمع المحرك على ملف socket (الوضع الافتراضي منذ برق 0.12).": "The engine address Nginx passes the enabled domains' requests to. It almost always stays on 127.0.0.1: the engine is a local service, and listening on a public address exposes the cache to the internet. The default port is 7080. Ignored when the engine listens on a socket file (the default since Barq 0.12).",
  "عنوان المرسل غير صالح": "Invalid sender address",
  "عنوان محرك برق": "Barq engine address",
  "عينات PHP الخام (للمعايرة)": "Raw PHP samples (for calibration)",

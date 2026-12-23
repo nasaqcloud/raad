@@ -46,7 +46,7 @@ class BarqController
     public const HOST_PREFIX = 'barq_host_';
 
     /** أقل إصدار من الإضافة يحمل ما يعتمد عليه هذا الرعد. تحديث رعد لا يحدّث الإضافة */
-    public const MIN_ADDON = '0.11.2-beta';
+    public const MIN_ADDON = '0.12.0-beta';
 
     private DB $db;
     private ?CommandRunner $runner;

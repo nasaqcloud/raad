@@ -138,6 +138,7 @@ svc_remove() {
 svc_remove raad-monitor.service
 svc_remove raad-elastic-fpm.service
 svc_remove barq-engine.service
+svc_remove barq-store.service
 svc_remove raad-purge.path
 svc_remove raad-purge.service
 rm_path "${ROOT}/var/spool/raad-purge"
@@ -169,7 +170,7 @@ if [[ -f "${ROOT}/etc/chkserv.d/barq-engine" ]]; then
 fi
 CSF_PIGNORE="${ROOT}/etc/csf/csf.pignore"
 if [[ -f "$CSF_PIGNORE" ]] && grep -qx "exe:/usr/local/bin/barq-engine" "$CSF_PIGNORE"; then
-    run "إزالة استثناء برق من csf.pignore" sed -i '\#^exe:/usr/local/bin/barq-engine$#d' "$CSF_PIGNORE"
+    run "إزالة استثناء برق من csf.pignore" sed -i -e '\#^exe:/usr/local/bin/barq-engine$#d' -e '\#^user:barq$#d' "$CSF_PIGNORE"
 fi
 
 # cron: ملفات /etc/cron.d الخاصة برعد + أسطر crontab الخاصة بـ root التي تشير إلى /opt/raad/
@@ -236,7 +237,8 @@ if [[ $PURGE -eq 1 ]]; then
             "${SCRIPTS_DIR}/restartsrv_httpd" --graceful >/dev/null 2>&1 || warn "Apache: أعد تحميله يدويًا (restartsrv_httpd --graceful)"
         fi
     fi
-    rm_path "$BARQ_BIN" "${ROOT}/etc/barq" "${ROOT}/var/cache/barq" "${ROOT}/var/log/barq"
+    rm_path "$BARQ_BIN" "${ROOT}/etc/barq" "${ROOT}/var/cache/barq" "${ROOT}/var/log/barq" \
+        "${ROOT}/var/lib/barq-store" "${ROOT}/run/barq-front"
     if [[ -z "$ROOT" ]] && id -u barq >/dev/null 2>&1; then
         run "حذف المستخدم barq" userdel barq >/dev/null 2>&1 || true
     fi

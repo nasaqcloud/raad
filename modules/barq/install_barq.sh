@@ -4,12 +4,12 @@
 #
 #  يُستدعى **عند تفعيل أول دومين فقط** (نمط ensure_nginx_installed في common.sh).
 #  لا OpenResty ولا Lua ولا njs: Nginx يبقى بناء nginx.org الذي يثبّته رعد كما هو،
-#  والمحرك خدمة محلية يستمع على 127.0.0.1:7080 ويمرر MISS إلى Apache.
+#  والمحرك خدمة محلية يستمع على unix socket لا يفتحه إلا Nginx ويمرر MISS إلى Apache.
 #
 #  ما يفعله (كله idempotent — تشغيله مرتين لا يغيّر شيئًا في المرة الثانية):
 #    مستخدم barq، /etc/barq و/var/cache/barq و/var/log/barq و/run/barq،
 #    الثنائي في /usr/local/bin/barq-engine، barq.yaml بإعداد serve، السرّ المشترك،
-#    وحدة systemd، Redis، مراقبة chkservd، واستثناء CSF.
+#    وحدتا systemd (المحرك ومخزنه المستقل barq-store)، عزل المواقع (barq_lib.sh)، مراقبة chkservd، واستثناء CSF.
 #
 #  السرّ: يُولَّد **مرة واحدة** هنا ولا يُمَس بعدها. تدويره: barq_ctl.sh rotate-secret.
 # ══════════════════════════════════════════════════════════════════════════════
@@ -17,14 +17,12 @@ set -uo pipefail
 source "$(dirname "$0")/../lib/common.sh"
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-BARQ_ETC="${RAAD_BARQ_ETC:-/etc/barq}"
-BARQ_YAML="${RAAD_BARQ_YAML:-$BARQ_ETC/barq.yaml}"
-BARQ_BIN="${RAAD_BARQ_BIN:-/usr/local/bin/barq-engine}"
+# shellcheck source=modules/barq/barq_lib.sh
+source "$HERE/barq_lib.sh"
 BARQ_CACHE="${RAAD_BARQ_CACHE:-/var/cache/barq}"
 BARQ_LOGS="${RAAD_BARQ_LOGS:-/var/log/barq}"
 BARQ_RUN="${RAAD_BARQ_RUN:-/run/barq}"
 BARQ_UNIT="${RAAD_BARQ_UNIT:-/etc/systemd/system/barq-engine.service}"
-BARQ_LISTEN="${RAAD_BARQ_LISTEN:-127.0.0.1:7080}"
 SRC_BINARY="${RAAD_BARQ_BINARY:-}"
 SRC_URL="${RAAD_BARQ_BINARY_URL:-}"
 BUNDLED_BINARY="${HERE}/bin/barq-engine"
@@ -41,6 +39,10 @@ require_root
 # الإضافة تحتاج دوال common.sh من رعد 3.1.1: بدونها يُكتب عنوان Redis فارغًا ولا يقلع المحرك
 declare -F barq_redis_url barq_sync_redis_url >/dev/null \
     || { log_error "هذا الإصدار من برق يحتاج رعد 3.1.1 أو أحدث — حدّث رعد أولًا: raad update"; exit 1; }
+
+# المولّد القديم لا يعرف الـ socket ولا الإثبات المشتق: Nginx كان سيبقى على منفذ مغلق
+raad_supports_isolation \
+    || { log_error "هذا الإصدار من برق يحتاج رعد 3.2.0 أو أحدث — حدّث رعد أولًا: raad update"; exit 1; }
 
 apache_http_port() {
     local p
@@ -88,7 +90,7 @@ elif [[ ! -x "$BARQ_BIN" ]]; then
     exit 1
 fi
 
-# ── 3) Redis / Valkey (مخزن البيانات الوصفية للكاش — بروتوكول RESP على 6379) ──
+# ── 3) ثنائي Redis / Valkey (يشغّله رعد نسخةً مستقلة لبرق: barq-store) ──
 install_kv_store() {
     local pm=""
     command -v dnf >/dev/null 2>&1 && pm="dnf"
@@ -112,17 +114,12 @@ if ! command -v redis-server >/dev/null 2>&1 && ! command -v valkey-server >/dev
     install_kv_store || true
 fi
 
-KV_SERVICE=""
-for svc in redis redis-server valkey; do
-    if systemctl enable --now "$svc" >/dev/null 2>&1 9>&- || systemctl is-active --quiet "$svc" 2>/dev/null 9>&-; then
-        KV_SERVICE="$svc"
-        break
-    fi
-done
-if [[ -n "$KV_SERVICE" ]]; then
-    log_info "✔ مخزن البيانات الوصفية نشط (${KV_SERVICE})"
-else
-    log_warn "لم يتم تشغيل خدمة Redis/Valkey — تأكد من توفر 127.0.0.1:6379"
+# خدمة Redis العامة لا تلزم إلا لتثبيت قديم ما زال فهرسه فيها (حتى ينتقل في الخطوة 6)
+if [[ -f "$BARQ_YAML" ]] && redis_is_shared; then
+    for svc in redis redis-server valkey; do
+        systemctl enable --now "$svc" >/dev/null 2>&1 9>&- && break
+        systemctl is-active --quiet "$svc" 2>/dev/null 9>&- && break
+    done
 fi
 
 # ── 4) إعداد المحرك والسرّ المشترك وتوكن الإدارة — مرة واحدة ولا يُمَس بعدها ──
@@ -144,6 +141,8 @@ BYPASS_COOKIES=(wordpress_logged_in_ wordpress_sec_ wp-postpass_ comment_author_
 BYPASS_COOKIES_YAML="[$(IFS=,; echo "${BYPASS_COOKIES[*]}" | sed 's/,/, /g')]"
 
 if [[ ! -f "$BARQ_YAML" ]]; then
+    # تثبيت جديد: معزول من أول تشغيل. بلا مخزن مستقل لا نكمل بصمت على Redis مفتوح للجميع
+    store_setup || exit 1
     SECRET="$(gen_secret)"
     ADMIN_TOKEN="$(gen_secret)"
     cat > "$BARQ_YAML" <<YAML
@@ -153,16 +152,17 @@ engine:
   admin_listen: 127.0.0.1:7070
   admin_token: "$ADMIN_TOKEN"
   edge_socket: ""                  # لا OpenResty هنا: التجديد الخلفي وESI يمران بمسار serve نفسه
-  serve_listen: $BARQ_LISTEN
+  serve_listen: "unix:$BARQ_SOCKET"   # لا منفذ: أي حساب على السيرفر كان يفتحه
   serve_origin: $ORIGIN_URL
   serve_disabled_file: $BARQ_ETC/disabled
   # السرّ المشترك: به وحده يترجم Apache هيدرَي المحرك إلى BARQ_EDGE/BARQ_INTERNAL.
   # بدونه الكاش يعمل بالـ TTL وحده ولا يعمل الإبطال بالوسوم.
   serve_origin_secret: "$SECRET"
+  serve_origin_secret_scope: "site"  # يرسل لكل موقع قيمة مشتقة لا السرّ نفسه
 
 store:
   backend: redisfs
-  redis: "$(barq_redis_url)"
+  redis: "unix://$BARQ_STORE_SOCKET"
   body_dir: $BARQ_CACHE
   max_body_mb: 5
   max_total_gb: 20
@@ -222,7 +222,7 @@ YAML
     CHANGED=1
     log_info "برق: وُلِّد السرّ المشترك في $BARQ_YAML"
     # لا يُطبع التوكن: log_info يكتب في raad.log وفي سجل المهمة المعروض في WHM
-    log_info "برق: وُلِّد توكن الإدارة في $BARQ_YAML (لإضافة كاش نسق اقرأه بـ: grep admin_token $BARQ_YAML)"
+    log_info "برق: وُلِّد توكن الإدارة في $BARQ_YAML (لإضافة كاش نسق استعمل توكن الموقع: raad barq token <domain>)"
 else
     if grep -qE '^\s*serve_origin_secret:\s*"?[A-Za-z0-9_-]{32,128}"?\s*$' "$BARQ_YAML"; then
         log_info "برق: السرّ المشترك موجود — لم يُمَس"
@@ -255,7 +255,7 @@ else
             sed -i "s|^\( *\)admin_listen:.*|&\n\1admin_token: \"$ADMIN_TOKEN\"|" "$BARQ_YAML"
         fi
         CHANGED=1
-        log_info "برق: وُلِّد توكن الإدارة في $BARQ_YAML (لإضافة كاش نسق اقرأه بـ: grep admin_token $BARQ_YAML)"
+        log_info "برق: وُلِّد توكن الإدارة في $BARQ_YAML (لإضافة كاش نسق استعمل توكن الموقع: raad barq token <domain>)"
     fi
 
     # ترقية bypass_cookies المضمَّنة القديمة: كل كوكي ناقص من BYPASS_COOKIES يُضاف ولا يُحذف شيء
@@ -302,9 +302,6 @@ if barq_sync_redis_url "$BARQ_YAML"; then
     CHANGED=1
     log_info "برق: حُدِّث عنوان Redis في $BARQ_YAML (قاعدة ${BARQ_REDIS_DB} مستقلة عن كاش ووردبريس)"
 fi
-if [[ -z "$(raad_redis_password 2>/dev/null || true)" ]]; then
-    log_warn "برق: Redis بلا كلمة مرور (requirepass) — أي حساب على السيرفر يستطيع الوصول إلى 127.0.0.1:6379. فعّل Redis من رعد (configure_redis.sh) ليُضبط ويتحدث barq.yaml تلقائيًا"
-fi
 chown root:barq "$BARQ_YAML"; chmod 0640 "$BARQ_YAML"
 
 # المصدر: Apache على mainip ومنفذه الفعلي من cpanel.config (على cPanel يرتبط VirtualHost بـ mainip لا 127.0.0.1)
@@ -327,18 +324,23 @@ if [[ "$BARQ_RUN" == /run/?* ]]; then
     BARQ_RUNTIME_LINES="RuntimeDirectory=${BARQ_RUN#/run/}
 RuntimeDirectoryMode=0770"
 fi
-
+# مجلد socket الزوار: setgid بمجموعة Nginx، فيرثها الملف. RuntimeDirectory لا يعطي مجموعة غير
+# مجموعة الخدمة، فيُنشأ بـ ExecStartPre بصلاحية root (+) قبل كل بدء — ويعود بعد كل إقلاع.
+write_engine_unit() {
+local BARQ_DEPS="redis.service redis-server.service valkey.service"
+grep -q "barq-store" "$BARQ_YAML" 2>/dev/null && BARQ_DEPS="barq-store.service"
 cat > "$BARQ_UNIT" <<UNIT
 # barq-engine — يكتبها موديول barq في رعد. لا تعدّلها يدويًا.
 [Unit]
 Description=Barq cache engine (Raad)
-After=network.target redis.service redis-server.service valkey.service
-Wants=redis.service valkey.service
+After=network.target $BARQ_DEPS
+Wants=$BARQ_DEPS
 
 [Service]
 Type=simple
 User=barq
 Group=barq
+ExecStartPre=+/usr/bin/install -d -o barq -g $(nginx_worker group) -m 2750 $BARQ_FRONT
 ExecStart=$BARQ_BIN -config $BARQ_YAML
 ExecReload=/bin/kill -HUP \$MAINPID
 Restart=always
@@ -360,12 +362,16 @@ RestrictNamespaces=yes
 LockPersonality=yes
 ${BARQ_RUNTIME_LINES}
 ReadWritePaths=$BARQ_ETC $BARQ_CACHE $BARQ_LOGS -$BARQ_RUN
+ReadWritePaths=-$BARQ_FRONT
 
 [Install]
 WantedBy=multi-user.target
 UNIT
 chmod 0644 "$BARQ_UNIT"
 systemctl daemon-reload 9>&- || true
+}
+write_engine_unit
+systemctl reset-failed barq-engine 2>/dev/null 9>&- || true   # محرك فشل مرارًا قبل التحديث يُسمح له بالبدء
 if systemctl is-active --quiet barq-engine 2>/dev/null 9>&-; then
     if [[ $CHANGED -eq 1 ]]; then
         systemctl restart barq-engine 2>&1 9>&- || log_warn "برق: تعذّرت إعادة تشغيل barq-engine"
@@ -374,42 +380,34 @@ else
     systemctl enable --now barq-engine 2>&1 9>&- || log_warn "برق: تعذّر تشغيل barq-engine — جارٍ الفحص..."
 fi
 
-ADMIN_ADDR="$(sed -n 's/^\s*admin_listen:\s*"\?\([^"#[:space:]]*\)"\?.*$/\1/p' "$BARQ_YAML" 2>/dev/null | head -1)"
-ADMIN_ADDR="${ADMIN_ADDR:-127.0.0.1:7070}"
-
-if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
-    HEALTH_OK=0
-    for _attempt in $(seq 1 12); do
-        if systemctl is-active --quiet barq-engine 2>/dev/null 9>&-; then
-            if command -v curl >/dev/null 2>&1; then
-                # /health يعيد 200 حتى مع {"status":"degraded","store":"down"} (Redis مرفوض
-                # بـ NOAUTH مثلًا): الحكم على الجسم لا على رمز HTTP
-                HEALTH_BODY="$(curl -fsS --max-time 2 "http://${ADMIN_ADDR}/health" 2>/dev/null || true)"
-                if grep -q '"status":"ok"' <<< "$HEALTH_BODY"; then
-                    HEALTH_OK=1
-                    break
-                fi
-            else
-                HEALTH_OK=1
-                break
-            fi
-        fi
-        sleep 0.5
-    done
-
-    if [[ $HEALTH_OK -ne 1 ]]; then
-        log_error "❌ فشل التحقق من صحة محرك برق (barq-engine غير نشط أو /health على ${ADMIN_ADDR} لا يعيد \"status\":\"ok\")"
-        [[ -n "${HEALTH_BODY:-}" ]] && log_error "رد /health: ${HEALTH_BODY} — store:down يعني أن Redis غير متاح أو يرفض كلمة المرور"
-        systemctl status barq-engine --no-pager -l 2>&1 | tail -n 15 || true
-        if [[ -s "$BARQ_LOGS/engine.log" ]]; then
-            echo "--- $BARQ_LOGS/engine.log (آخر 15 سطراً) ---"
-            tail -n 15 "$BARQ_LOGS/engine.log" || true
-        fi
-        exit 1
+engine_failed() {
+    log_error "❌ فشل التحقق من صحة محرك برق (barq-engine غير نشط أو /health لا يعيد \"status\":\"ok\")"
+    [[ -n "${HEALTH_BODY:-}" ]] && log_error "رد /health: ${HEALTH_BODY} — store:down يعني أن المخزن غير متاح أو يرفض كلمة المرور"
+    systemctl status barq-engine --no-pager -l 2>&1 | tail -n 15 || true
+    if [[ -s "$BARQ_LOGS/engine.log" ]]; then
+        echo "--- $BARQ_LOGS/engine.log (آخر 15 سطراً) ---"
+        tail -n 15 "$BARQ_LOGS/engine.log" || true
     fi
+    exit 1
+}
+SYSTEMD_UP=0
+command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]] && SYSTEMD_UP=1
+[[ $SYSTEMD_UP -eq 0 ]] || engine_healthy || engine_failed
+
+# ── 6) عزل المواقع (ADR-011) — بعد أن ثبت أن المحرك الجديد سليم بالإعداد القديم ──
+ISOLATION_RC=0
+if ! engine_supports_isolation; then
+    log_warn "برق: ثنائي المحرك أقدم من 0.12 — المواقع غير معزولة عن بعضها"
+elif barq_isolated; then
+    # تثبيت معزول من قبل: المخزن يُحدَّث إعداده إن تغيّر، وانتقال انقطع يُكمَل
+    ! grep -q "barq-store" "$BARQ_YAML" || store_setup || engine_failed
+    finish_isolation || ISOLATION_RC=1
+elif [[ $SYSTEMD_UP -eq 1 ]]; then
+    barq_isolate || ISOLATION_RC=1
+    write_engine_unit        # تبعية barq-store بدل Redis العام (أو العكس إن تراجع)
 fi
 
-# ── 6) تدوير السجلات: access.log يأخذ سطرًا لكل طلب فيكبر بلا حد ──────────────
+# ── 7) تدوير السجلات: access.log يأخذ سطرًا لكل طلب فيكبر بلا حد ──────────────
 # copytruncate: المحرك وsystemd يكتبان بـ append بلا إعادة فتح للملف.
 if [[ -d /etc/logrotate.d ]]; then
     cat > /etc/logrotate.d/barq <<ROT
@@ -429,15 +427,21 @@ ROT
     chmod 0644 /etc/logrotate.d/barq
 fi
 
-# ── 7) مراقبة cPanel واستثناء CSF (كما يفعل رعد مع nginx) ──────────────────
+# ── 8) مراقبة cPanel واستثناء CSF (كما يفعل رعد مع nginx) ──────────────────
 if [[ -f /etc/chkserv.d/chkservd.conf ]]; then
     echo 'service[barq-engine]=x,x,x,systemctl restart barq-engine,barq-engine,barq' > /etc/chkserv.d/barq-engine
     grep -q '^barq-engine:1' /etc/chkserv.d/chkservd.conf 2>/dev/null || echo 'barq-engine:1' >> /etc/chkserv.d/chkservd.conf
     /scripts/restartsrv_chkservd >/dev/null 2>&1 9>&- || true
 fi
-if [[ -f /etc/csf/csf.pignore ]] && ! grep -qx "exe:$BARQ_BIN" /etc/csf/csf.pignore; then
-    echo "exe:$BARQ_BIN" >> /etc/csf/csf.pignore
+# user:barq يشمل barq-store أيضًا: ثنائيه redis-server أو valkey-server المشترك، فلا يُستثنى بمساره
+if [[ -f /etc/csf/csf.pignore ]] && ! grep -qx "user:barq" /etc/csf/csf.pignore; then
+    grep -qx "exe:$BARQ_BIN" /etc/csf/csf.pignore || echo "exe:$BARQ_BIN" >> /etc/csf/csf.pignore
+    echo "user:barq" >> /etc/csf/csf.pignore
     systemctl restart lfd >/dev/null 2>&1 9>&- || true
 fi
 
-log_info "✔ برق: المحرك نشط ويستمع على $BARQ_LISTEN (فحص الصحة ${ADMIN_ADDR}/health ناجح)"
+log_info "✔ برق: المحرك نشط ويستمع على $(yaml_get serve_listen) (فحص الصحة /health ناجح)"
+if [[ $ISOLATION_RC -ne 0 ]]; then
+    log_error "برق يعمل، لكن عزل المواقع لم يكتمل — راجع الرسائل أعلاه ثم أعد: raad barq install"
+    exit 1
+fi

@@ -68,6 +68,8 @@ usage() {
                                        تثبيت إضافة برق الاختيارية أو تحديثها (من elmimar.com مع فحص SHA-256)
   raad barq remove [--purge]           إزالة برق (يرفض ما دام دومين مفعَّلًا له)
   raad barq status                     حالة إضافة برق ومحركها والدومينات
+  raad barq token <domain>             توكن يمسح كاش هذا الموقع وحده (لإضافة كاش نسق)
+  raad barq rotate-token               توكن إدارة جديد: يُبطل القديم وكل توكنات المواقع
 
   raad update                          تحديث رعد من المصدر الرسمي (مع فحص SHA-256)
   raad uninstall [--dry-run]           إزالة رعد وإعادة السيرفر كما كان
@@ -225,7 +227,7 @@ case "$CMD" in
     purge)     cmd_purge "$@" ;;
     cache)     cmd_cache "$@" ;;
     migrate)   cmd_migrate "$@" ;;
-    barq)      [[ $# -ge 1 ]] || die "الاستخدام: raad barq install|remove|status"
+    barq)      [[ $# -ge 1 ]] || die "الاستخدام: raad barq install|remove|status|token|rotate-token"
                [[ "$1" == status ]] || need_root
                run cache_manager/barq_addon.sh "$@" ;;
     wp)        need_root; [[ $# -eq 2 ]] || die "الاستخدام: raad wp install|remove|status <domain>"; run cache_manager/wp_helper.sh "$@" ;;

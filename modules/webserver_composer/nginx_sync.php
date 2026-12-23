@@ -358,6 +358,33 @@ function barq_secret(string $yamlFile): ?string
 }
 
 /**
+ * نطاق السرّ الذي يرسله المحرك (engine.serve_origin_secret_scope، ADR-011 في برق):
+ *   shared  السرّ نفسه لكل المواقع (إعداد قديم أو محرك قبل 0.12)
+ *   site    قيمة مشتقة لكل اسم: صاحب موقع يقرأ إثبات موقعه من ‎.htaccess فلا يفيده على غيره
+ */
+function barq_secret_scope(string $yamlFile): string
+{
+    $raw = is_file($yamlFile) && is_readable($yamlFile) ? (string) @file_get_contents($yamlFile) : '';
+    return preg_match('/^\s*serve_origin_secret_scope:\s*["\']?site["\']?\s*(?:#.*)?$/m', $raw) ? 'site' : 'shared';
+}
+
+/** إثبات اسم واحد — نفس معادلة serve.SiteSecret في المحرك (docs/serve.md): أي فرق يُسقط BARQ_EDGE. */
+function barq_site_secret(string $secret, string $host): string
+{
+    return hash_hmac('sha256', 'barq-origin:v1:' . strtolower($host), $secret);
+}
+
+/**
+ * socket المحرك من barq.yaml (serve_listen: unix:/path)، أو null إن كان يستمع على منفذ.
+ * المصدر barq.yaml لا إعداد الواجهة: Nginx يتبع ما يستمع عليه المحرك فعلًا.
+ */
+function barq_engine_socket(string $yamlFile): ?string
+{
+    $raw = is_file($yamlFile) && is_readable($yamlFile) ? (string) @file_get_contents($yamlFile) : '';
+    return preg_match('#^\s*serve_listen:\s*["\']?(unix:/[A-Za-z0-9._/-]+)["\']?\s*(?:\#.*)?$#m', $raw, $m) ? $m[1] : null;
+}
+
+/**
  * قرار برق كما يُعرض خارج المولّد (ملف الحالة، استجابات API، مخرجات generate):
  * كل مفتاح يحمل السرّ المشترك مع Apache يُحذف. السرّ يُكتب في ملفات Apache الخاصة
  * (0600) وحدها؛ مَن يعرفه يستطيع انتحال المحرك أمام PHP (BARQ_EDGE/BARQ_INTERNAL).
@@ -371,14 +398,22 @@ function barq_public(mixed $barq): mixed
     return $barq;
 }
 
-/** السرّ السابق أثناء نافذة التدوير (ملف موجود مؤقتًا فقط) — انظر barq_ctl.sh rotate-secret. */
-function barq_prev_secret(string $file): ?string
+/**
+ * إثبات إضافي يقبله Apache مؤقتًا (ملف موجود أثناء التدوير أو الانتقال فقط) — انظر barq_ctl.sh وbarq_lib.sh.
+ *   <سرّ>          تدوير: السرّ السابق بالنطاق الحالي نفسه
+ *   shared:<سرّ>   انتقال: القيمة المشتركة كما هي
+ *   site:<سرّ>     انتقال: القيم المشتقة
+ *
+ * @return array{scope: string, secret: string}|null
+ */
+function barq_prev_key(string $file, string $scope): ?array
 {
     if (!is_file($file) || !is_readable($file)) {
         return null;
     }
     $v = trim((string) @file_get_contents($file));
-    return preg_match('/^[A-Za-z0-9_-]{32,128}$/D', $v) ? $v : null;
+    return preg_match('/^(?:(shared|site):)?([A-Za-z0-9_-]{32,128})$/D', $v, $m)
+        ? ['scope' => $m[1] !== '' ? $m[1] : $scope, 'secret' => $m[2]] : null;
 }
 
 /**
@@ -417,9 +452,10 @@ function userdata_users(string $file): array
  * والموقع سليم)، والامتياز يفشل **مغلقًا** (لا BARQ_INTERNAL ⇒ /_barq/frag/
  * غير متاح). لا يُمنح وصول عند الشك أبدًا، ولا يُعطَّل موقع بسبب ملف إعداد.
  *
- * @param list<string> $secrets السرّ الحالي، ويسبقه السابق أثناء نافذة التدوير
+ * @param list<array{scope: string, secret: string}> $keys الحالي، ويسبقه المؤقت أثناء التدوير أو الانتقال
+ * @param list<string> $names أسماء الموقع (ServerName وServerAlias): لكل اسم قيمته المشتقة
  */
-function barq_apache_conf(array $secrets): string
+function barq_apache_conf(array $keys, array $names): string
 {
     $out = "# مولَّد لموديول Barq في رعد — لا تعدّله يدويًا (يُعاد توليده مع كل apply)\n"
         . "#\n"
@@ -431,7 +467,7 @@ function barq_apache_conf(array $secrets): string
         . "# mod_setenvif — فـ UnsetEnv كان سيمحو ما ضبطناه. ولا حاجة إليه أصلًا: متغيّر بيئة بلا\n"
         . "# بادئة HTTP_ لا يستطيع زائر صنعه.\n";
 
-    if ($secrets === []) {
+    if ($keys === []) {
         // لا سرّ بعد (لم يُثبَّت المحرك، أو barq.yaml غير مقروء): الملف يُكتب فارغًا من
         // القواعد عمدًا كي لا يظهر ويختفي ملف مُدار بين دورتين. الأثر: الكشف يفشل
         // مفتوحًا — كاش بالـ TTL وحده، ولا إبطال بالوسوم. التحذير يظهر في الواجهة.
@@ -439,17 +475,34 @@ function barq_apache_conf(array $secrets): string
             . "#   ولا يعمل الإبطال بالوسوم. شغّل: modules/barq/barq_ctl.sh install\n";
     }
 
-    $out .= "<IfModule mod_setenvif.c>\n";
-    foreach ($secrets as $s) {
-        $out .= "    SetEnvIf Barq-Proof    \"^{$s}\$\" BARQ_EDGE=1\n";
+    // ترتيب ثابت (المشترك ثم المشتق): حين يبدّل الانتقال أيهما الحالي وأيهما المؤقت يبقى الملف حرفيًا كما هو،
+    // فلا يُعاد تحميل Apache بلا تغيير في ما يقبله
+    usort($keys, static fn(array $a, array $b): int => strcmp($a['scope'], $b['scope']));
+    $values = [];
+    foreach ($keys as $k) {
+        // بصمة لا سرّ: بها يتحقق barq_ctl.sh أن Apache أخذ هذا المفتاح قبل أن يبدّله المحرك
+        $out .= '# barq-key: ' . substr(hash('sha256', "barq-key:v1:{$k['scope']}:{$k['secret']}"), 0, 16) . "\n";
+        if ($k['scope'] === 'site') {
+            foreach ($names as $n) {
+                $values[] = barq_site_secret($k['secret'], $n);
+            }
+        } else {
+            $values[] = $k['secret'];
+        }
     }
-    foreach ($secrets as $s) {
-        $out .= "    SetEnvIf Barq-Internal \"^{$s}\$\" BARQ_INTERNAL=1\n";
+    $values = array_values(array_unique($values));
+    $out .= "<IfModule mod_setenvif.c>\n";
+    foreach ($values as $v) {
+        $out .= "    SetEnvIf Barq-Proof    \"^{$v}\$\" BARQ_EDGE=1\n";
+    }
+    foreach ($values as $v) {
+        $out .= "    SetEnvIf Barq-Internal \"^{$v}\$\" BARQ_INTERNAL=1\n";
     }
     // عندما يزور العميل HTTPS فإن Nginx يمرّر X-Forwarded-Proto: https عبر برق (HTTP) إلى
     // Apache:8080 — نترجمها إلى HTTPS=on لـ WordPress فقط بشرط تطابق Barq-Proof السري.
-    foreach ($secrets as $s) {
-        $out .= "    SetEnvIfExpr \"req('Barq-Proof') == '{$s}' && req('X-Forwarded-Proto') == 'https'\" HTTPS=on\n";
+    // req_novary لا req: الثانية تضيف «Vary: Barq-Proof» إلى رد الزائر، فيظهر له اسم الهيدر.
+    foreach ($values as $v) {
+        $out .= "    SetEnvIfExpr \"req_novary('Barq-Proof') == '{$v}' && req_novary('X-Forwarded-Proto') == 'https'\" HTTPS=on\n";
     }
     $out .= "</IfModule>\n\n";
     $out .= "# السرّ لا يصل التطبيق: mod_headers يعمل في fixups، أي بعد ضبط متغيّر البيئة وقبل أن\n"
@@ -1677,8 +1730,8 @@ function barq_decision(
     string $prevFile,
     string $userdataFile
 ): array {
-    $addr = is_string($s['barq_engine_addr'] ?? null) && $s['barq_engine_addr'] !== ''
-        ? $s['barq_engine_addr'] : '127.0.0.1:7080';
+    $addr = barq_engine_socket($yamlFile)
+        ?? (is_string($s['barq_engine_addr'] ?? null) && $s['barq_engine_addr'] !== '' ? $s['barq_engine_addr'] : '127.0.0.1:7080');
     $d = [
         'master'         => !empty($s['barq']),
         'enabled'        => false,
@@ -1691,6 +1744,7 @@ function barq_decision(
         'blocks'         => [],
         'apache_files'   => [],
         'secret_present' => false,
+        'secret_scope'   => 'shared',
         'rotating'       => false,
         'apache_backup'  => "$mainIp:$httpPort",
         'reason'         => '',
@@ -1792,16 +1846,14 @@ function barq_decision(
     // ومنفذ الطلب نفسه — فلا حاجة لعنوان Apache واحد مشترك للمجموعة.
 
     $secret = barq_secret($yamlFile);
-    $prev   = barq_prev_secret($prevFile);
+    $scope  = barq_secret_scope($yamlFile);
+    $prev   = barq_prev_key($prevFile, $scope);
+    $cur    = $secret !== null ? ['scope' => $scope, 'secret' => $secret] : null;
     $d['secret_present'] = $secret !== null;
-    $d['rotating']       = $secret !== null && $prev !== null && $prev !== $secret;
-    $secrets = [];
-    if ($prev !== null && $prev !== $secret) {
-        $secrets[] = $prev;   // نافذة التدوير: القديم والجديد مقبولان معًا
-    }
-    if ($secret !== null) {
-        $secrets[] = $secret;
-    }
+    $d['secret_scope']   = $scope;
+    $d['rotating']       = $cur !== null && $prev !== null && $prev !== $cur;
+    // نافذة التدوير أو الانتقال: المؤقت والحالي مقبولان معًا
+    $keys = array_values(array_filter([$prev === $cur ? null : $prev, $cur]));
     if ($secret === null) {
         $d['warnings'][] = 'برق: لا سرّ مشترك في ' . $yamlFile
             . ' — الكاش يعمل بالـ TTL وحده ولا يعمل الإبطال بالوسوم (شغّل barq_ctl.sh install)';
@@ -1822,10 +1874,11 @@ function barq_decision(
                 'user'   => $user,
                 'domain' => $b['domain'],
                 'kind'   => $kind,
+                'names'  => $b['names'],
             ];
         }
     }
-    $d['apache_secrets'] = $secrets;
+    $d['apache_secrets'] = $keys;
     $d['enabled'] = true;
     $d['reason'] = 'برق سارٍ لـ ' . count($d['blocks']) . ' دومين: ' . implode('، ', $d['active']);
     return $d;
@@ -1988,16 +2041,17 @@ function generate(array $argv): void
             $certFingerprint[$f] = @filemtime($f) . ':' . @filesize($f);
         }
         $sslNames = array_merge($sslNames, $names);
-        // دومين مفعَّل لبرق: سطر include واحد يتغيّر في كتلته وحدها. اسم واحد من
-        // أسماء الـ vhost يكفي — الـ vhost موقع واحد، وأسماؤه كلها أسماؤه.
-        $vhBarq = false;
-        foreach ($names as $n) {
-            if (isset($barqNames[$n])) {
-                $vhBarq = true;
-                break;
+        // دومين مفعَّل لبرق: سطر include واحد يتغيّر في كتلته وحدها. اسم لا يعرفه برق (حرف بدل
+        // *.site، أو اسم في الـ vhost الآمن وحده) يبقى على Apache في كتلة مستقلة: لا إثبات له
+        // عند Apache فيدخل حلقة تحويل HTTPS، وX-Barq-Host له اسم الكتلة فتختلط صفحات النطاقات.
+        $viaBarq = array_values(array_filter($names, static fn(string $n): bool => isset($barqNames[$n])));
+        $direct  = array_values(array_diff($names, $viaBarq));
+        $httpsBlocks .= "# " . $names[0] . "\n";
+        foreach ([[$viaBarq, true], [$direct, false]] as [$group, $isBarq]) {
+            if ($group !== []) {
+                $httpsBlocks .= https_block($s, $listenFlags, $http2Line, $group, $cert, $key, $HAS_IPV6, false, $isBarq);
             }
         }
-        $httpsBlocks .= "# " . $names[0] . "\n" . https_block($s, $listenFlags, $http2Line, $names, $cert, $key, $HAS_IPV6, false, $vhBarq);
         $httpsCount++;
     }
 
@@ -2148,13 +2202,12 @@ CONF;
         mkdir($apacheRoot, 0700, true);
     }
     $manifest = [];
-    $apacheBody = barq_apache_conf($barq['apache_secrets'] ?? []);
     foreach ($barq['apache_files'] as $af) {
         $dest = "$apacheRoot/{$af['rel']}";
         if (!is_dir(dirname($dest))) {
             mkdir(dirname($dest), 0700, true);
         }
-        file_put_contents($dest, $apacheBody);
+        file_put_contents($dest, barq_apache_conf($barq['apache_secrets'] ?? [], $af['names']));
         chmod($dest, 0600);   // يحمل السرّ؛ Apache يقرأ إعداده بصلاحية root
         $manifest[] = $af['rel'];
     }

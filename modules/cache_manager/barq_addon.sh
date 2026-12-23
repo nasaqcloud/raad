@@ -13,6 +13,8 @@
 #        يرفض ما دام أي دومين مطلوبًا لبرق. يوقف المحرك ويحذف خدمته وثنائيه وmodules/barq.
 #        --purge يحذف أيضًا /etc/barq و/var/cache/barq و/var/log/barq ومستخدم barq.
 #    status
+#    token <domain>     توكن يمسح كاش هذا الموقع وحده (لإضافة كاش نسق)
+#    rotate-token       توكن إدارة جديد (يُبطل كل توكنات المواقع)
 #
 #  ‏RAAD_BARQ_ROOT بادئة لكل مسار نظام — للاختبارات فقط.
 # ══════════════════════════════════════════════════════════════════════════════
@@ -27,10 +29,18 @@ BASE_URL="${RAAD_BARQ_ADDON_URL:-https://nasaqcloud.com/downloads/barq}"
 PKG_NAME="barq-addon-latest.tar.gz"
 BARQ_BIN="${ROOT}/usr/local/bin/barq-engine"
 UNIT="${ROOT}/etc/systemd/system/barq-engine.service"
+STORE_UNIT="${ROOT}/etc/systemd/system/barq-store.service"
 PREFIX="barq-addon"
 
 MODE="${1:-}"; shift || true
 URL="$BASE_URL"; FILE=""; SHA=""; PURGE=0
+if [[ "$MODE" == token || "$MODE" == rotate-token ]]; then
+    require_root
+    [[ -f "$MOD/barq_ctl.sh" ]] || { log_error "برق غير مثبَّت: raad barq install" >&2; exit 1; }
+    grep -q 'do_rotate_token' "$MOD/barq_ctl.sh" || { log_error "إضافة برق المثبَّتة أقدم من توكن الموقع — حدّثها: raad barq install" >&2; exit 1; }
+    if [[ "$MODE" == token ]]; then exec bash "$MOD/barq_ctl.sh" token --domain "${1:-}"; fi
+    exec bash "$MOD/barq_ctl.sh" rotate-token
+fi
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --url)    URL="${2:?}"; shift 2 ;;
@@ -186,6 +196,13 @@ do_remove() {
         [[ -z "$ROOT" ]] && systemctl daemon-reload >/dev/null 2>&1 9>&- || true
         log_info "✔ أُوقفت خدمة barq-engine وأُزيلت"
     fi
+    if [[ -f "$STORE_UNIT" ]]; then
+        [[ -z "$ROOT" ]] && systemctl disable --now barq-store >/dev/null 2>&1 9>&- || true
+        rm -f -- "$STORE_UNIT"
+        [[ -z "$ROOT" ]] && systemctl daemon-reload >/dev/null 2>&1 9>&- || true
+        log_info "✔ أُوقف مخزن برق barq-store وأُزيل"
+    fi
+    rm -rf -- "${ROOT}/run/barq-front"
     rm -f -- "$BARQ_BIN"
 
     if [[ -f "${ROOT}/etc/chkserv.d/barq-engine" ]]; then
@@ -194,7 +211,7 @@ do_remove() {
         [[ -z "$ROOT" && -x /scripts/restartsrv_chkservd ]] && /scripts/restartsrv_chkservd >/dev/null 2>&1 9>&- || true
     fi
     if [[ -f "${ROOT}/etc/csf/csf.pignore" ]]; then
-        sed -i '\#^exe:/usr/local/bin/barq-engine$#d' "${ROOT}/etc/csf/csf.pignore"
+        sed -i -e '\#^exe:/usr/local/bin/barq-engine$#d' -e '\#^user:barq$#d' "${ROOT}/etc/csf/csf.pignore"
     fi
 
     rm -f -- "${ROOT}/etc/logrotate.d/barq"
@@ -202,7 +219,7 @@ do_remove() {
     log_info "✔ أُزيلت إضافة برق من رعد"
 
     if [[ $PURGE -eq 1 ]]; then
-        rm -rf -- "${ROOT}/etc/barq" "${ROOT}/var/cache/barq" "${ROOT}/var/log/barq" "${ROOT}/run/barq"
+        rm -rf -- "${ROOT}/etc/barq" "${ROOT}/var/cache/barq" "${ROOT}/var/log/barq" "${ROOT}/run/barq" "${ROOT}/var/lib/barq-store"
         if [[ -z "$ROOT" ]] && id -u barq >/dev/null 2>&1; then userdel barq >/dev/null 2>&1 || true; fi
         log_info "✔ حُذفت إعدادات برق وكاشه وسجلاته (--purge)"
     else
@@ -225,11 +242,23 @@ do_status() {
     echo "برق: الإضافة ${v}"
     echo "المحرك: ${engine}"
     echo "الدومينات: ${inuse:-لا شيء}"
+    if [[ -r "${ROOT}/etc/barq/barq.yaml" ]]; then
+        if grep -qE '^\s*serve_listen:\s*"?unix:' "${ROOT}/etc/barq/barq.yaml"; then
+            echo "عزل المواقع: مفعَّل"
+        else
+            echo "عزل المواقع: غير مفعَّل — شغّل: raad barq install"
+        fi
+    fi
+    # صفحات يرفض المحرك تخزينها لأن Vary يذكر هيدرًا لا يميّزه الكاش (تحذير مرة كل ساعة لكل موقع)
+    local vary
+    vary=$(tail -n 5000 "${ROOT}/var/log/barq/engine.log" 2>/dev/null | grep '"msg":"page not stored: its Vary' \
+        | sed -n 's/.*"host":"\([^"]*\)".*"vary":"\([^"]*\)".*/  \1 (Vary: \2)/p' | sort -u | head -20)
+    [[ -z "$vary" ]] || printf 'صفحات لا تُخزَّن بسبب Vary:\n%s\n' "$vary"
 }
 
 case "$MODE" in
     install) do_install ;;
     remove)  do_remove ;;
     status)  do_status ;;
-    *) log_error "الاستخدام: $0 install [--url <base>|--file <pkg> [--sha256 <hex>]] | remove [--purge] | status"; exit 2 ;;
+    *) log_error "الاستخدام: $0 install [--url <base>|--file <pkg> [--sha256 <hex>]] | remove [--purge] | status | token <domain> | rotate-token"; exit 2 ;;
 esac

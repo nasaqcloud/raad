@@ -6,6 +6,8 @@
 #    preflight --domain <d>      هل يصلح هذا الدومين للتفعيل؟ (rc 0 = نعم)
 #    install [--binary|--url]    تثبيت المحرك (يُستدعى عند تفعيل أول دومين)
 #    rotate-secret               تدوير السرّ المشترك بلا انقطاع
+#    token --domain <d>          توكن يمسح كاش هذا الموقع وحده (لإضافة كاش نسق)
+#    rotate-token                توكن إدارة جديد: يُبطل القديم وكل توكنات المواقع
 #    kill-switch on|off          /etc/barq/disabled — تمرير كامل فوري بلا توليد
 #
 #  الوسائط كلها من قوائم ثابتة في BarqController، والدومين من قائمة دومينات
@@ -18,14 +20,10 @@ set -uo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/../lib/common.sh"
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-BARQ_ETC="${RAAD_BARQ_ETC:-/etc/barq}"
-BARQ_YAML="${RAAD_BARQ_YAML:-$BARQ_ETC/barq.yaml}"
-BARQ_PREV="${RAAD_BARQ_SECRET_PREV:-$BARQ_ETC/secret.previous}"
-BARQ_BIN="${RAAD_BARQ_BIN:-/usr/local/bin/barq-engine}"
+# shellcheck source=modules/barq/barq_lib.sh
+source "$HERE/barq_lib.sh"
 DISABLED="${RAAD_BARQ_DISABLED:-$BARQ_ETC/disabled}"
 APACHECTL="${RAAD_APACHECTL:-/usr/sbin/apachectl}"
-APACHE_UD="${RAAD_APACHE_USERDATA:-/etc/apache2/conf.d/userdata}"
-SYNC="${RAAD_BARQ_SYNC:-${HERE}/../webserver_composer/nginx_sync.sh}"
 
 MODE="${1:-status}"; shift || true
 DOMAIN=""; EXTRA=()
@@ -39,20 +37,12 @@ done
 
 json_str() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
 
-secret_present() {
-    [[ -f "$BARQ_YAML" ]] && grep -qE '^\s*serve_origin_secret:\s*"?[A-Za-z0-9_-]{32,128}"?\s*$' "$BARQ_YAML"
-}
+secret_present() { [[ -n "$(read_secret)" ]]; }
 admin_token_present() {
-    local tok
-    tok=$(sed -n 's/^\s*admin_token:\s*"\?\([^"#[:space:]]*\)"\?.*$/\1/p' "$BARQ_YAML" 2>/dev/null | head -1)
+    local tok; tok="$(yaml_get admin_token)"
     [[ -n "$tok" && "$tok" != "CHANGE_ME" && ${#tok} -ge 32 ]]
 }
-read_secret() {
-    sed -n 's/^\s*serve_origin_secret:\s*"\?\([A-Za-z0-9_-]\{32,128\}\)"\?\s*$/\1/p' "$BARQ_YAML" 2>/dev/null | head -1
-}
-engine_addr() {
-    sed -n 's/^\s*serve_listen:\s*"\?\([^"]*\)"\?\s*$/\1/p' "$BARQ_YAML" 2>/dev/null | head -1
-}
+engine_addr() { yaml_get serve_listen; }
 apache_modules_ok() {
     local out
     out=$("$APACHECTL" -M 2>/dev/null || httpd -M 2>/dev/null || true)
@@ -60,16 +50,19 @@ apache_modules_ok() {
 }
 
 do_status() {
-    local running=false installed=false sec=false tok=false kill=false mods=false addr listening=false
+    local running=false installed=false sec=false tok=false kill=false mods=false iso=false addr listening=false
     [[ -x "$BARQ_BIN" ]] && installed=true
     systemctl is-active --quiet barq-engine 2>/dev/null 9>&- && running=true
     secret_present && sec=true
     admin_token_present && tok=true
+    barq_isolated && iso=true
     [[ -e "$DISABLED" ]] && kill=true
     apache_modules_ok && mods=true
     addr="$(engine_addr)"; addr="${addr:-127.0.0.1:7080}"
     # هل المنفذ مفتوح فعلًا؟ «الخدمة تعمل» لا يكفي — المستمع قد يكون مغلقًا بالإعداد
-    if command -v ss >/dev/null 2>&1 && ss -ltn 2>/dev/null | grep -F "${addr##*:}" >/dev/null; then
+    if [[ "$addr" == unix:* ]]; then
+        [[ $running == true && -S "${addr#unix:}" ]] && listening=true
+    elif command -v ss >/dev/null 2>&1 && ss -ltn 2>/dev/null | grep -F "${addr##*:}" >/dev/null; then
         listening=true
     fi
     cat <<JSON
@@ -81,6 +74,7 @@ do_status() {
   "secret_present": $sec,
   "admin_token_present": $tok,
   "rotating": $([[ -f "$BARQ_PREV" ]] && echo true || echo false),
+  "isolated": $iso,
   "kill_switch": $kill,
   "apache_modules": $mods,
   "binary": "$(json_str "$BARQ_BIN")",
@@ -177,37 +171,23 @@ do_preflight() {
 #   4) حذف secret.previous ← apply: السرّ الجديد وحده
 #  (ترتيب سابق طبّق قبل كتابة الجديد فقبل Apache القديم وحده، ثم أرسل المحرك
 #   الجديد ← حلقات تحويل HTTPS حتى التطبيق الأخير.)
-set_secret() {
-    sed -i "s|^\( *\)serve_origin_secret:.*|\1serve_origin_secret: \"$1\"|" "$BARQ_YAML"
-}
-# هل يحمل كل ملف Apache لبرق هذا السرّ؟ nginx_sync apply ينجح ولو رفض Apache ملفات برق
-# (barq_apache.sh يتراجع ولا يُسقط apply)، فرمز خروجه لا يكفي قبل تبديل سرّ المحرك.
-apache_has_secret() {
-    local f
-    for f in "$APACHE_UD"/std/2_4/*/*/barq.conf "$APACHE_UD"/ssl/2_4/*/*/barq.conf; do
-        [[ -f "$f" ]] || continue
-        grep -qF -- "$1" "$f" || return 1
-    done
-}
 do_rotate() {
     secret_present || { log_error "لا سرّ حالي — شغّل install أولًا"; return 1; }
     local old new
     old="$(read_secret)"
     new="$(head -c 32 /dev/urandom | base64 | tr '+/' '-_' | tr -d '=\n')"
     [[ ${#new} -ge 32 ]] || { log_error "تعذّر توليد سرّ جديد"; return 1; }
-    ( umask 027; printf '%s\n' "$old" > "$BARQ_PREV" ) || { log_error "تعذّرت كتابة $BARQ_PREV"; return 1; }
-    chown root:barq "$BARQ_PREV" 2>/dev/null || true
-    chmod 0640 "$BARQ_PREV"
+    write_prev "$old" || { log_error "تعذّرت كتابة $BARQ_PREV"; return 1; }
 
     backup_file "$BARQ_YAML" >/dev/null
-    set_secret "$new"
+    yaml_set serve_origin_secret "$new"
     if [[ "$(read_secret)" != "$new" ]]; then
-        set_secret "$old"; rm -f "$BARQ_PREV"
+        yaml_set serve_origin_secret "$old"; rm -f "$BARQ_PREV"
         log_error "تعذّرت كتابة السرّ الجديد — أُلغي التدوير"; return 1
     fi
-    if ! "$SYNC" apply >/dev/null || ! apache_has_secret "$new"; then
+    if ! "$SYNC" apply >/dev/null || ! apache_has_key "$(secret_scope)" "$new"; then
         # المحرك ما زال على القديم: نعيد السرّ القديم كي لا يأخذ الجديد عند أي إعادة تشغيل
-        set_secret "$old"; rm -f "$BARQ_PREV"
+        yaml_set serve_origin_secret "$old"; rm -f "$BARQ_PREV"
         log_error "فشل التطبيق أو رفض Apache السرّ الجديد — أُلغي التدوير والسرّ القديم ما زال ساريًا"; return 1
     fi
 
@@ -217,6 +197,38 @@ do_rotate() {
     rm -f "$BARQ_PREV"
     "$SYNC" apply >/dev/null || { log_error "فشل التطبيق النهائي — السرّ القديم ما زال مقبولًا"; return 1; }
     log_info "✔ برق: دُوِّر السرّ المشترك بلا انقطاع"
+}
+
+# توكن الموقع مشتق في المحرك من توكن الإدارة: لا يُخزَّن، ونطاقه الدومين وwww وحدهما.
+# على stdout التوكن وحده (يُلصق في إعدادات كاش نسق).
+do_token() {
+    local d="${DOMAIN,,}" tok
+    d="${d#www.}"
+    if [[ ! "$d" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$ ]]; then
+        log_error "الاستخدام: raad barq token <domain>" >&2; return 2
+    fi
+    if ! engine_supports_isolation; then
+        log_error "محرك برق المثبَّت لا يدعم توكن الموقع — حدّثه: raad barq install" >&2; return 1
+    fi
+    cpanel_list_active_domains | grep -xF -e "$d" -e "www.$d" >/dev/null \
+        || log_warn "$d ليس في حسابات cPanel على هذا السيرفر — تأكد من الاسم" >&2
+    tok="$("$BARQ_BIN" -config "$BARQ_YAML" -site-token "$d" 2>/dev/null)" && [[ -n "$tok" ]] \
+        || { log_error "تعذّر اشتقاق التوكن — لا admin_token صالح في $BARQ_YAML" >&2; return 1; }
+    printf '%s\n' "$tok"
+}
+
+# توكن الإدارة القديم كان يُكتب في قاعدة بيانات كل موقع، فمن قرأه يمسح كاش كل المواقع.
+do_rotate_token() {
+    local new
+    [[ -f "$BARQ_YAML" ]] || { log_error "برق غير مثبَّت"; return 1; }
+    new="$(head -c 32 /dev/urandom | base64 | tr '+/' '-_' | tr -d '=\n')"
+    [[ ${#new} -ge 32 ]] || { log_error "تعذّر توليد توكن جديد"; return 1; }
+    backup_file "$BARQ_YAML" >/dev/null
+    yaml_set admin_token "$new" admin_listen
+    engine_restart
+    engine_healthy || { log_error "برق: المحرك لم يعد سليمًا بعد تدوير التوكن — راجع $BARQ_YAML"; return 1; }
+    log_info "✔ برق: توكن إدارة جديد. القديم وكل توكنات المواقع لم تعد تعمل"
+    log_info "ضع في كل موقع يستعمل كاش نسق توكنه الجديد: raad barq token <domain>"
 }
 
 do_kill_switch() {
@@ -237,6 +249,8 @@ case "$MODE" in
     preflight)     do_preflight ;;
     install)       require_root; exec "$HERE/install_barq.sh" ${EXTRA[@]+"${EXTRA[@]}"} ;;
     rotate-secret) require_root; do_rotate ;;
+    token)         require_root; do_token ;;
+    rotate-token)  require_root; do_rotate_token ;;
     kill-switch)   require_root; do_kill_switch ;;
-    *) log_error "الاستخدام: $0 status | preflight --domain <d> | install | rotate-secret | kill-switch on|off"; exit 2 ;;
+    *) log_error "الاستخدام: $0 status | preflight --domain <d> | install | rotate-secret | token --domain <d> | rotate-token | kill-switch on|off"; exit 2 ;;
 esac

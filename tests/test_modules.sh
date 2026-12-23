@@ -190,7 +190,7 @@ NOT_UI_TRIGGERED=(
     modules/monitoring_agent/elastic_fpm_watcher.sh modules/monitoring_agent/elastic_fpm_daemon.sh
     modules/db_tuner/tune_mysql.sh
     modules/security_hardener/security_scan_cron.sh
-    modules/barq/barq_apache.sh modules/barq/install_barq.sh
+    modules/barq/barq_apache.sh modules/barq/install_barq.sh modules/barq/barq_lib.sh
     modules/webserver_composer/cpanel_hook.sh
 )
 mapfile -t WL_PATHS < <(allowed_pairs | awk '{print $2}' | sort -u)
@@ -1368,7 +1368,7 @@ check "barq.yaml يحتوي قواعد WordPress الافتراضية (wp-admin/
 check "المولّد يقبل [A-Za-z0-9_-]{32,128} فقط" 'grep -q "A-Za-z0-9_-]{32,128}" "$NS"'
 check "التدوير بلا انقطاع: القديم والجديد معًا ثم الجديد وحده" \
     'grep -q "rotate-secret" modules/barq/barq_ctl.sh && grep -q "BARQ_PREV" modules/barq/barq_ctl.sh &&
-     grep -q "barq_prev_secret" "$NS"'
+     grep -q "barq_prev_key" "$NS"'
 
 # درس 3.1.1 (Int-4): التطبيق الأول يجب أن يرى السرّين معًا (القديم في previous
 # والجديد في barq.yaml) **قبل** إعادة تشغيل المحرك، وإلا رفض Apache السرّ الجديد
@@ -1411,6 +1411,73 @@ check "rotate-secret: فشل التطبيق ⇒ السرّ القديم يبقى
     'grep -qF "\"$_old\"" "$_rot/barq.yaml" && ! grep -q systemctl "$_rot/log" && [[ ! -e "$_rot/prev" ]]'
 rm -rf "$_rot"; unset _rot _old _new
 
+# ── عزل المواقع (3.2.0): ترتيب الانتقال هو الأمان — في كل لحظة يقبل Apache ما يرسله المحرك ──
+_iso=$(mktemp -d); mkdir -p "$_iso/snap"
+_sec="ISOSECRET_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+iso_yaml() { printf 'engine:\n  serve_listen: 127.0.0.1:7080\n  serve_origin_secret: "%s"\nstore:\n  redis: "%s"\n' "$_sec" "${1:-redis://127.0.0.1:6379/2}" > "$_iso/barq.yaml"; }
+cat > "$_iso/sync" <<ISO
+#!/usr/bin/env bash
+p=none; [[ -f "$_iso/prev" ]] && p=\$(cut -d: -f1 "$_iso/prev")
+sc=shared; grep -q 'secret_scope: "site"' "$_iso/barq.yaml" && sc=site
+l=port; grep -q 'serve_listen: "unix:/run/barq-front/serve.sock"' "$_iso/barq.yaml" && l=socket
+echo "apply extra=\$p scope=\$sc listen=\$l" >> "$_iso/log"
+ISO
+chmod +x "$_iso/sync"
+iso_run() {   # $1 = رمز صحة المحرك بعد التبديل
+    : > "$_iso/log"
+    ( export RAAD_BARQ_SYNC="$_iso/sync" RAAD_BARQ_YAML="$_iso/barq.yaml" RAAD_APACHE_USERDATA="$_iso/ud" \
+             RAAD_BARQ_SECRET_PREV="$_iso/prev" RAAD_SNAPSHOTS_DIR="$_iso/snap" RAAD_LOG="$_iso/raad.log"
+      # shellcheck source=/dev/null
+      source modules/barq/barq_ctl.sh status
+      systemctl() { [[ $1 == reset-failed ]] || echo "systemctl $*" >> "$_iso/log"; }
+      store_setup() { echo store >> "$_iso/log"; }; socket_access_ok() { :; }
+      eval "engine_healthy() { return $1; }"
+      barq_isolate ) >/dev/null 2>&1
+}
+iso_yaml; iso_run 0; _rc=$?
+check "العزل: Apache يقبل المشتق أولًا، ثم يُبدَّل المحرك، ثم Nginx، ثم يُحذف المشترك" \
+    '[[ $_rc -eq 0 && "$(cat "$_iso/log")" == "store
+apply extra=site scope=shared listen=port
+systemctl restart barq-engine
+apply extra=shared scope=site listen=socket
+apply extra=none scope=site listen=socket" ]]'
+check "العزل: فهرس برق ينتقل من Redis المشترك إلى مخزنه المستقل، والسرّ نفسه لا يتغيّر" \
+    'grep -qx "  redis: \"unix:///run/barq-store/store.sock\"" "$_iso/barq.yaml" && grep -q "serve_origin_secret: \"$_sec\"" "$_iso/barq.yaml"'
+iso_yaml; cp "$_iso/barq.yaml" "$_iso/orig"; iso_run 1; _rc=$?
+check "العزل: فشل المحرك بالإعداد الجديد ⇒ barq.yaml يعود حرفيًا، والمحرك يُعاد تشغيله وApache ما زال يقبل الاثنين" \
+    '[[ $_rc -ne 0 && ! -e "$_iso/prev" ]] && cmp -s "$_iso/orig" "$_iso/barq.yaml" &&
+     [[ "$(tail -n 3 "$_iso/log")" == "apply extra=site scope=shared listen=port
+systemctl restart barq-engine
+apply extra=none scope=shared listen=port" ]]'
+mkdir -p "$_iso/ud/std/2_4/u/a.test"; echo "# barq-key: 0000000000000000" > "$_iso/ud/std/2_4/u/a.test/barq.conf"
+iso_yaml; iso_run 0; _rc=$?
+check "إعادة تشغيل المحرك تمسح حد فشل systemd أولًا (وإلا بقي متوقفًا بعد التراجع)" \
+    '[[ "$(sed -n "/^engine_restart() {/,/^}/p" modules/barq/barq_lib.sh | grep -oE "reset-failed|restart barq" | head -2 | xargs)" == "reset-failed restart barq" ]]'
+check "العزل: Apache لم يأخذ الإثبات الجديد ⇒ يُلغى قبل لمس المحرك" \
+    '[[ $_rc -ne 0 && ! -e "$_iso/prev" ]] && ! grep -q systemctl "$_iso/log" && cmp -s "$_iso/orig" "$_iso/barq.yaml"'
+rm -rf "$_iso/ud"
+iso_yaml "redis://10.0.0.5:6379/0"; iso_run 0
+check "العزل: عنوان Redis وضعه المدير لا يُنقل" 'grep -q "redis://10.0.0.5:6379/0" "$_iso/barq.yaml" && ! grep -qx store "$_iso/log"'
+_key_php=$(php -r 'require "modules/webserver_composer/nginx_sync.php"; preg_match("/^# barq-key: (\w+)/m", barq_apache_conf([["scope"=>"site","secret"=>$argv[1]]], ["a.test"]), $m); echo $m[1];' "$_sec")
+mkdir -p "$_iso/ud/ssl/2_4/u/a.test"; echo "# barq-key: $_key_php" > "$_iso/ud/ssl/2_4/u/a.test/barq.conf"
+check "بصمة المفتاح في ملف Apache: المولّد وbarq_lib.sh يحسبانها بالطريقة نفسها" \
+    '[[ -n "$_key_php" ]] && RAAD_APACHE_USERDATA="$_iso/ud" RAAD_LOG=/dev/null bash -c "source modules/lib/common.sh; source modules/barq/barq_lib.sh; apache_has_key site $_sec && ! apache_has_key shared $_sec"'
+_same=$(php -r 'require "modules/webserver_composer/nginx_sync.php"; $a=["scope"=>"site","secret"=>$argv[1]]; $b=["scope"=>"shared","secret"=>$argv[1]];
+    echo barq_apache_conf([$a,$b],["a.test"]) === barq_apache_conf([$b,$a],["a.test"]) ? "same" : "diff";' "$_sec")
+check "العزل: تبديل المؤقت والحالي لا يغيّر ملف Apache (لا إعادة تحميل زائدة)" '[[ "$_same" == same ]]'
+_sc=$(RAAD_BARQ_STORE_CONF="$_iso/none" RAAD_LOG=/dev/null bash -c 'source modules/lib/common.sh; source modules/barq/barq_lib.sh; write_store_conf /dev/stdout')
+check "barq-store: بلا منفذ، socket لمالكه وحده، noeviction وحد ذاكرة، وAOF بلا RDB" \
+    'grep -qx "port 0" <<<"$_sc" && grep -qx "unixsocketperm 600" <<<"$_sc" && grep -qx "maxmemory-policy noeviction" <<<"$_sc" &&
+     grep -qE "^maxmemory [0-9]+mb$" <<<"$_sc" && grep -qx "appendonly yes" <<<"$_sc" && grep -qx "save \"\"" <<<"$_sc"'
+printf 'maxmemory 900mb\n' > "$_iso/store.conf"
+check "barq-store: maxmemory الذي غيّره المدير يبقى" \
+    '[[ "$(RAAD_BARQ_STORE_CONF="$_iso/store.conf" RAAD_LOG=/dev/null bash -c "source modules/lib/common.sh; source modules/barq/barq_lib.sh; store_maxmemory_mb")" == 900 ]]'
+check "install_barq.sh يرفض العمل على رعد لا يعرف العزل، قبل أي تغيير" \
+    '[[ $(grep -n "raad_supports_isolation" modules/barq/install_barq.sh | head -1 | cut -d: -f1) -lt $(grep -n "useradd" modules/barq/install_barq.sh | cut -d: -f1) ]]'
+check "إزالة برق ورعد تحذف barq-store وبياناته" \
+    'grep -q "disable --now barq-store" modules/cache_manager/barq_addon.sh && grep -q "svc_remove barq-store.service" uninstall.sh && grep -q "var/lib/barq-store" uninstall.sh'
+rm -rf "$_iso"; unset _iso _sec _rc _key_php _sc _same
+
 # درس 3.1.1 (Int-3): برق وRedis — قاعدة مستقلة عن FLUSHDB رعد، وكلمة المرور تصل
 # إلى barq.yaml، و/health يُحكم عليه بالجسم (200 مع store:down كان يمر)
 _rd=$(mktemp -d)
@@ -1425,8 +1492,8 @@ check "برق ↔ Redis: كلمة المرور مُرمَّزة والقاعدة
      [[ "$_rd_out" == $'"'"'rc=0\nrc=1\nredis://127.0.0.1:6379/2'"'"' ]]'
 rm -rf "$_rd"; unset _rd _rd_out
 check "install_barq.sh: /health يُقبل بـ \"status\":\"ok\" فقط لا بـ HTTP 200" \
-    'grep -qF "grep -q '"'"'\"status\":\"ok\"'"'"' <<< \"\$HEALTH_BODY\"" modules/barq/install_barq.sh &&
-     ! code_sh modules/barq/install_barq.sh | grep -qE "health\" >/dev/null"'
+    'grep -qF "grep -q '"'"'\"status\":\"ok\"'"'"' <<< \"\$HEALTH_BODY\"" modules/barq/barq_lib.sh &&
+     ! code_sh modules/barq/barq_lib.sh modules/barq/install_barq.sh | grep -qE "health\" >/dev/null"'
 check "install_barq.sh لا يكتب قاعدة Redis 0 لبرق (FLUSHDB رعد يمسحها)" \
     '! grep -q "6379/0" modules/barq/install_barq.sh && grep -q "barq_sync_redis_url \"\$BARQ_YAML\"" modules/barq/install_barq.sh'
 check "configure_redis.sh يحدّث barq.yaml بكلمة المرور الجديدة" \
@@ -1548,7 +1615,7 @@ check "install_barq.sh يقتبس تعابير Regex بـ single-quotes دون �
 check "install_barq.sh يُصلح barq.yaml القديم تلقائيًا عند الترقية" \
     'grep -q "أُصلح اقتباس تعابير Regex النمطية" modules/barq/install_barq.sh'
 check "install_barq.sh يتحقق من is-active و/health قبل إعلان النجاح" \
-    'grep -q "curl -fsS" modules/barq/install_barq.sh && grep -q "/health" modules/barq/install_barq.sh'
+    'grep -q "curl -fsS" modules/barq/barq_lib.sh && grep -q "engine_healthy || engine_failed" modules/barq/install_barq.sh'
 check "دعم Valkey (AlmaLinux 10) عبر install_barq وconfigure_redis وSystemController وStatusController وservice_ctl وflush_cache وhealth_check" \
     'grep -q "valkey" modules/barq/install_barq.sh &&
      grep -q "valkey" modules/cache_manager/configure_redis.sh &&
@@ -1586,7 +1653,9 @@ render_barq_unit() {   # $1 = BARQ_RUN → نص الوحدة على stdout
     local tmp; tmp="$(mktemp)"
     ( BARQ_RUN="$1" BARQ_ETC=/etc/barq BARQ_CACHE=/var/cache/barq BARQ_LOGS=/var/log/barq \
       BARQ_BIN=/usr/local/bin/barq-engine BARQ_YAML=/etc/barq/barq.yaml BARQ_UNIT="$tmp"
-      eval "$(sed -n '/^BARQ_RUNTIME_LINES=""/,/^UNIT$/p' modules/barq/install_barq.sh)" )
+      BARQ_FRONT=/run/barq-front
+      systemctl() { :; }; nginx_worker() { echo nginx; }
+      eval "$(sed -n '/^BARQ_RUNTIME_LINES=""/,/^write_engine_unit$/p' modules/barq/install_barq.sh)" )
     cat "$tmp"; rm -f "$tmp"
 }
 BARQ_UNIT_RUN="$(render_barq_unit /run/barq)"
@@ -1595,6 +1664,8 @@ check "وحدة barq-engine: systemd ينشئ /run/barq قبل كل بدء (Runt
     'grep -qx "RuntimeDirectory=barq" <<<"$BARQ_UNIT_RUN" && grep -qx "RuntimeDirectoryMode=0770" <<<"$BARQ_UNIT_RUN"'
 check "وحدة barq-engine: غياب مجلد التشغيل في ReadWritePaths غير قاتل (-/run/barq)" \
     'grep -qx "ReadWritePaths=/etc/barq /var/cache/barq /var/log/barq -/run/barq" <<<"$BARQ_UNIT_RUN"'
+check "وحدة barq-engine: مجلد socket الزوار يُنشأ بمجموعة Nginx (setgid) قبل كل بدء" \
+    'grep -qx "ExecStartPre=+/usr/bin/install -d -o barq -g nginx -m 2750 /run/barq-front" <<<"$BARQ_UNIT_RUN"'
 check "وحدة barq-engine: مسار تشغيل خارج /run لا يُنتج RuntimeDirectory غير صالح" \
     '! grep -q "^RuntimeDirectory" <<<"$BARQ_UNIT_ALT" && grep -q -- "-/tmp/raad-test-run$" <<<"$BARQ_UNIT_ALT"'
 check "install_barq.sh يستخدم cpanel_get_main_ip لمصدر serve_origin ويدعم RAAD_MAINIP_FILE" \
