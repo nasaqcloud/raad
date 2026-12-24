@@ -28,6 +28,8 @@ server {
     ssl_stapling_verify on;
 
     root  ${DOCROOT};
+    # رابط رمزي مالكه غير مالك هدفه لا يُقدَّم من القرص (العزل بين الحسابات)
+    disable_symlinks if_not_owner;
     index index.php index.html;
 
     # ── Bot/AI Crawler Protection ──────────────────────────────────────────

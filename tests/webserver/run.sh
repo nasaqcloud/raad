@@ -465,6 +465,9 @@ apache_delta() {
     AD=$((after-before))
 }
 
+# هدف مملوك لـ root داخل الحاوية؛ الرابط نفسه في fixtures بمالك المستودع
+dex 'mkdir -p /srv/raad-test && echo RAAD-OTHER-OWNER > /srv/raad-test/other.png && chmod -R a+rX /srv/raad-test' >/dev/null
+LINK_UID=$(dex 'stat -c %u /home/alpha/public_html/linked-other-owner.png')
 for mode in proxy serve strict; do
     settings "${DEFAULTS%\}}, \"static_files\":\"$mode\"}"
     sync apply
@@ -504,6 +507,20 @@ for mode in proxy serve strict; do
     apache_delta alpha.test /uploads/shell.php
     check "[$mode] .php تحت uploads يذهب إلى Apache/PHP لا يُقدَّم من القرص (Δسجل=${AD})" \
         '[[ $AD -ge 1 && -n "$(hdr X-Apache-Vhost)" ]]'
+
+    # روابط رمزية: الهدف لمالك الرابط نفسه يُقدَّم، ولمالك آخر لا يُقدَّم من القرص
+    if [[ "$mode" != proxy ]]; then
+        apache_delta alpha.test /linked-same-owner.png
+        check "[$mode] رابط إلى ملف لنفس المالك: من القرص (رمز $(code)، Δسجل=${AD})" \
+            '[[ "$(code)" == 200 && $AD -eq 0 ]] && grep -q RAAD-STATIC-EXISTS-ON-DISK <<< "$(body)"'
+        if [[ "$LINK_UID" == 0 ]]; then
+            skip "[$mode] رابط لمالك آخر: ملفات الاختبار مملوكة لـ root هنا"
+        else
+            apache_delta alpha.test /linked-other-owner.png
+            check "[$mode] رابط إلى ملف لمالك آخر: لا يُقدَّم من القرص (رمز $(code)، Δسجل=${AD})" \
+                '[[ "$(code)" != 200 ]] && ! grep -q RAAD-OTHER-OWNER <<< "$(body)"'
+        fi
+    fi
 
     # ملفات مخفية
     http alpha.test /.env

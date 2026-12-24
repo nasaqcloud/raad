@@ -674,6 +674,19 @@ function safe_docroot(?string $path): array
             return [null, "الجذر فيه مقطع . أو ..: {$raw}"];
         }
     }
+    // disable_symlinks if_not_owner يرفض جذرًا يمر برابط مالكه غير مالك هدفه (root ربط /home/u بقرص
+    // آخر مثلًا): في strict يصير كل ملف ثابت 404. دومين كهذا يبقى على Apache.
+    $part = '';
+    foreach (array_slice(explode('/', $clean), 1) as $seg) {
+        $part .= '/' . $seg;
+        $l = @lstat($part);
+        if ($l !== false && ($l['mode'] & 0170000) === 0120000) {
+            $t = @stat($part);
+            if ($t === false || $t['uid'] !== $l['uid']) {
+                return [null, "وصلة رمزية مالكها غير مالك هدفها: {$part}"];
+            }
+        }
+    }
     $real = @realpath($clean);
     if ($real !== false && !preg_match('#^/home[0-9]*/#', rtrim($real, '/') . '/')) {
         return [null, "وصلة رمزية تخرج من /home: {$clean} ← {$real}"];
@@ -1592,6 +1605,9 @@ location ~* \.(?:php[0-9]?|phtml|phps|phar|pl|py|cgi|rb|sh|lua|asp|aspx|jsp)$ {
 # ملف ثابت موجود على قرص الموقع → من Nginx مباشرة بلا Apache ولا PHP
 location ~* \.(?:$ext)$ {
     root      \$raad_docroot;
+    # رابط رمزي مالكه غير مالك هدفه لا يُقدَّم من القرص: يمر إلى Apache وقواعده (أو 404 في strict).
+    # Nginx يقرأ مواقع كل الحسابات، فبدون هذا السطر يضعف العزل بينها.
+    disable_symlinks if_not_owner;
     # «غير موجود» لا يُحفظ في open_file_cache: صورة تُرفع بعد طلبها يجب أن تظهر فورًا،
     # لا بعد open_file_cache_valid (كلفة ذلك stat واحد، مقابل إقلاع ووردبريس كامل)
     open_file_cache_errors off;

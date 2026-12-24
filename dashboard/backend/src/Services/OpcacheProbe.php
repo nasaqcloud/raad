@@ -21,7 +21,9 @@ use Throwable;
  * لذلك لا مفرّ: ملف الفحص يجب أن يوضع **داخل مجلد الموقع** — أي أنه قابل للوصول من الويب
  * للحظات. التخفيف:
  *   - اسم عشوائي لا يُخمَّن:  .raad-opcache-<32 hex>.php  (128 بت)
- *   - يُنشأ بـ 0600 ومملوك لمستخدم الـ pool (من user = في ملف الـ pool) — لا أحد غيره يقرؤه
+ *   - يُنشأ ويُحذف **بهوية مستخدم الـ pool** (runuser) لا بـ root: المجلد ملك المستخدم، فأي
+ *     عملية لـ root فيه بالمسار (chown/chmod/unlink) قد تقع على ملف غير ملفنا. بهويته لا
+ *     يتجاوز أثرها ما يملكه أصلًا. الملف 0600 من لحظة إنشائه.
  *   - يُحذف في finally خلال أجزاء من الثانية، وبعد أي خطأ أو مهلة أو استجابة معطوبة،
  *     والنتيجة تحمل probe_file_removed؛ إن بقي الملف نصرخ بذلك في النتيجة وفي notes
  *   - محتواه غرض واحد فقط: opcache_get_status(false) + مجموعة توجيهات + PHP_VERSION.
@@ -85,6 +87,8 @@ final class OpcacheProbe
     private float $timeout;
     /** @var callable|null callable(string $listen): string */
     private $fpmSocket;
+    /** @var callable|null callable(string $user, string $script, string $path, string $stdin): int */
+    private $asUser;
     /** اسم ملف الفحص ثابتاً — **للاختبارات فقط** (لاختبار رفض اسم موجود مسبقاً) */
     private ?string $fixedName;
     /** @var string[] */
@@ -96,6 +100,7 @@ final class OpcacheProbe
      *   now         وقت ثابت (للاختبارات)
      *   timeout     مهلة نداء FastCGI
      *   fpm_socket  callable(string $listen): string — مسار الاتصال الفعلي (الاختبارات: socket وهمي)
+     *   as_user     callable(user, script, path, stdin): int — بديل runuser (اختبارات فقط)
      *   probe_name  اسم ملف الفحص ثابتاً (اختبارات فقط)
      */
     public function __construct(array $opts = [])
@@ -106,6 +111,7 @@ final class OpcacheProbe
         $this->now       = (int) ($opts['now'] ?? time());
         $this->timeout   = max(0.2, (float) ($opts['timeout'] ?? self::TIMEOUT));
         $this->fpmSocket = isset($opts['fpm_socket']) && is_callable($opts['fpm_socket']) ? $opts['fpm_socket'] : null;
+        $this->asUser    = isset($opts['as_user']) && is_callable($opts['as_user']) ? $opts['as_user'] : null;
         $n = isset($opts['probe_name']) ? (string) $opts['probe_name'] : '';
         $this->fixedName = preg_match(self::NAME_RE, $n) === 1 ? $n : null;
     }
@@ -272,7 +278,7 @@ final class OpcacheProbe
         $nonce = bin2hex(random_bytes(8));
         $out['probe_name'] = $name;
         clearstatcache(true, $abs);
-        if (@file_exists($abs)) {
+        if (@lstat($abs) !== false) {
             $out['error'] = Lang::t('ملف بنفس اسم الفحص موجود مسبقاً — أُلغي الفحص');
             return $out;
         }
@@ -285,7 +291,13 @@ final class OpcacheProbe
             return $out;
         }
 
-        if (!$this->writeProbe($abs, $nonce, is_string($conf['user'] ?? null) ? $conf['user'] : null, $out)) {
+        $user = $conf['user'] ?? (is_string($row['user'] ?? null) ? $row['user'] : null);
+        if (!is_string($user) || !self::validSiteUser($user)) {
+            // بلا هوية صاحب الموقع لا فحص: الرجوع إلى root هو الخطأ الذي نتجنبه
+            $out['error'] = Lang::t('تعذّر تحديد مستخدم الموقع — لا يمكن الفحص');
+            return $out;
+        }
+        if (!$this->writeProbe($abs, $nonce, $user, $out)) {
             return $out;
         }
 
@@ -308,9 +320,7 @@ final class OpcacheProbe
             $res = ['ok' => false, 'error' => Lang::t('استثناء: {0}', $e->getMessage()), 'body' => '', 'stderr' => ''];
         } finally {
             // الحذف الفوري — في كل المسارات: نجاح، خطأ، مهلة، استثناء
-            @unlink($abs);
-            clearstatcache(true, $abs);
-            $out['probe_file_removed'] = !@file_exists($abs);
+            $out['probe_file_removed'] = $this->removeProbe($abs, $user);
         }
 
         if (!$out['probe_file_removed']) {
@@ -353,42 +363,62 @@ final class OpcacheProbe
     }
 
     /**
-     * كتابة ملف الفحص: إنشاء حصري (x) بـ 0600 قبل أي محتوى، ثم الملكية لمستخدم الـ pool.
+     * كتابة ملف الفحص بهوية صاحب الموقع: إنشاء حصري (noclobber = O_EXCL) بـ 0600 من البداية.
+     * المالك صحيح من لحظة الإنشاء، فلا chown ولا chmod بعده.
      *
      * @param array<string, mixed> $out
      */
-    private function writeProbe(string $abs, string $nonce, ?string $user, array &$out): bool
+    private function writeProbe(string $abs, string $nonce, string $user, array &$out): bool
     {
-        $old = umask(0077);
-        $fh  = @fopen($abs, 'xb');   // x = يفشل إن وُجد الملف (سباق آمن)
-        umask($old);
-        if ($fh === false) {
+        $code = $this->runAs($user, 'umask 077; set -C; cat > "$1"', $abs, self::probeSource($nonce));
+        if ($code !== 0) {
             $out['error'] = Lang::t('تعذّر إنشاء ملف الفحص في مجلد الموقع (صلاحيات؟)');
+            // كتابة ناقصة (حصة القرص ممتلئة) قد تترك ملفًا
+            $out['probe_file_removed'] = $this->removeProbe($abs, $user);
             return false;
         }
-        @chmod($abs, 0600);
-        $ok = @fwrite($fh, self::probeSource($nonce)) !== false;
-        @fclose($fh);
         clearstatcache(true, $abs);
-        $out['probe_mode'] = @file_exists($abs) ? (fileperms($abs) & 0777) : null;
-        if (!$ok) {
-            @unlink($abs);
-            $out['error'] = Lang::t('تعذّرت كتابة محتوى ملف الفحص');
-            return false;
-        }
-        if ($user !== null && preg_match('/^[a-z0-9_][a-z0-9_.-]{0,31}$/i', $user)) {
-            // uid أولاً: chown باسم غير موجود يطلق تحذير PHP، ونحن لا نقبل تحذيراً واحداً
-            $pw = function_exists('posix_getpwnam') ? posix_getpwnam($user) : false;
-            if (is_array($pw) && isset($pw['uid'])) {
-                $out['owner_set'] = @chown($abs, (int) $pw['uid']) === true;
-            } else {
-                $out['owner_set'] = false;
-            }
-            if ($out['owner_set'] !== true) {
-                $this->note(Lang::t('تعذّر ضبط مالك ملف الفحص إلى {0} — قد يرفض PHP-FPM قراءته (0600 يسمح للمالك فقط)', $user));
-            }
-        }
+        $st = @lstat($abs);
+        $out['probe_mode'] = $st === false ? null : ($st['mode'] & 0777);
         return true;
+    }
+
+    /** يحذف ملف الفحص بهوية صاحب الموقع. true = لم يبقَ شيء بهذا الاسم. */
+    private function removeProbe(string $abs, string $user): bool
+    {
+        $this->runAs($user, 'rm -f -- "$1"', $abs, '');
+        clearstatcache(true, $abs);
+        return @lstat($abs) === false;
+    }
+
+    /** حساب موقع عادي — لا root ولا nobody ولا صيغة غير متوقعة */
+    public static function validSiteUser(string $user): bool
+    {
+        return preg_match('/^[a-z0-9_][a-z0-9_.-]{0,31}$/iD', $user) === 1
+            && !in_array(strtolower($user), ['root', 'nobody'], true);
+    }
+
+    /**
+     * ينفّذ سكربت sh ثابتًا على مسار واحد ($1) بهوية المستخدم. رمز الخروج؛ غير الصفر = فشل.
+     * السكربت نفسه يرفض العمل بـ uid 0، فلا طريق إلى الكتابة بـ root ولو تغيّر ما حوله.
+     */
+    private function runAs(string $user, string $script, string $path, string $stdin): int
+    {
+        if ($this->asUser !== null) {
+            return (int) ($this->asUser)($user, $script, $path, $stdin);
+        }
+        $cmd = ['/bin/sh', '-c', '[ "$(id -u)" != 0 ] || exit 97; ' . $script, 'sh', $path];
+        if (!function_exists('posix_geteuid') || posix_geteuid() === 0) {
+            $cmd = ['runuser', '-u', $user, '--', ...$cmd];
+        }
+        $p = @proc_open(['timeout', '10', ...$cmd], [['pipe', 'r'], ['file', '/dev/null', 'w'], ['file', '/dev/null', 'w']], $pipes, '/');
+        if (!is_resource($p)) {
+            return 127;
+        }
+        $n = $stdin === '' ? 0 : @fwrite($pipes[0], $stdin);
+        fclose($pipes[0]);
+        $code = proc_close($p);
+        return $n === strlen($stdin) ? $code : ($code ?: 1);
     }
 
     /**
@@ -809,7 +839,6 @@ PHP;
             'fpm_disabled'       => false,
             'probe_name'         => null,
             'probe_mode'         => null,
-            'owner_set'          => null,
             'probe_file_removed' => true,   // لم يُنشأ شيء بعد
             'error'              => null,
         ];

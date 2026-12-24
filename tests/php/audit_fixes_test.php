@@ -80,6 +80,46 @@ ok($probe->safeDocroot('/home2/u/public_html')[0] === '/home2/u/public_html', 'O
 ok($probe->safeDocroot('/home/v/public_html')[0] === '/home/v/public_html', 'OpcacheProbe::safeDocroot ما زال يقبل /home');
 ok($probe->safeDocroot('/home2/u/evil')[0] === null, 'OpcacheProbe::safeDocroot يرفض وصلة رمزية من /home2 إلى خارج /home*');
 
+// ── 3ب) ملف قياس OPcache يُكتب ويُحذف بهوية صاحب الموقع، لا بـ root ─────────────────
+$calls = [];
+$mk = static function (array $opts = []) use ($root, &$calls): OpcacheProbe {
+    return new OpcacheProbe($opts + [
+        'root'       => $root,
+        'timeout'    => 0.3,
+        'fpm_socket' => static fn (string $l): string => "$root/fpm.sock",
+        'as_user'    => static function (string $user, string $script, string $path, string $stdin) use (&$calls): int {
+            $calls[] = [$user, $script, $path];
+            $p = proc_open(['/bin/sh', '-c', $script, 'sh', $path], [['pipe', 'r']], $pipes);
+            fwrite($pipes[0], $stdin);
+            fclose($pipes[0]);
+            return proc_close($p);
+        },
+    ]);
+};
+$srv  = stream_socket_server("unix://$root/fpm.sock");
+$diag = static fn (string $user): array => ['domains' => [[
+    'domain' => 'v.test', 'user' => $user, 'php_version' => 'ea-php83', 'docroot' => '/home/v/public_html',
+    'pool' => ['name' => 'v_test', 'listen' => '/run/v.sock', 'conf' => ''], 'live' => ['procs' => 1],
+]]];
+$r = $mk()->measure($diag('vuser'), 'ea-php83');
+ok(count($calls) === 2 && $calls[0][0] === 'vuser' && $calls[1][0] === 'vuser', 'قياس OPcache: الإنشاء والحذف كلاهما بهوية صاحب الموقع');
+ok($r['probe_mode'] === 0600, 'قياس OPcache: الملف 0600 من لحظة إنشائه');
+ok($r['probe_file_removed'] === true && glob("$root/home/v/public_html/.raad-opcache-*") === [], 'قياس OPcache: لا ملف يبقى بعد مهلة FastCGI');
+foreach (['root', 'nobody', '', 'a b', "x\n"] as $bad) {
+    $calls = [];
+    $r = $mk()->measure($diag($bad), 'ea-php83');
+    ok($calls === [] && $r['ok'] === false && $r['error'] !== null, 'قياس OPcache: لا كتابة بمستخدم غير صالح: ' . json_encode($bad));
+}
+$name = '.raad-opcache-' . str_repeat('a', 32) . '.php';
+symlink("$root/home/v/absent", "$root/home/v/public_html/$name");
+$calls = [];
+$r = $mk(['probe_name' => $name])->measure($diag('vuser'), 'ea-php83');
+ok($calls === [] && !file_exists("$root/home/v/absent"), 'قياس OPcache: اسم محجوز برابط يُلغي الفحص ولا يُكتب عبره');
+unlink("$root/home/v/public_html/$name");
+fclose($srv);
+$src = (string) file_get_contents($repo . '/dashboard/backend/src/Services/OpcacheProbe.php');
+ok(preg_match('/@?(chown|chmod|unlink|fopen)\s*\(\s*\$abs/', $src) === 0, 'OpcacheProbe: لا عملية ملفات من root على مسار داخل الموقع');
+
 // ── 4) MonitorController::history: النافذة كلها لا أقدم N عينة ────────────────────
 $dbFile = "$tmp/metrics.db";
 $db  = DB::getInstance($dbFile);

@@ -142,6 +142,8 @@ server {
 
     # الملفات الثابتة → مباشرة من Nginx
     root ${DOCROOT};
+    # رابط رمزي مالكه غير مالك هدفه لا يُقدَّم من القرص (العزل بين الحسابات)
+    disable_symlinks if_not_owner;
     location ~* \.(jpg|jpeg|png|gif|webp|css|js|woff2?|ico|svg)$ {
         expires 30d; add_header Cache-Control "public, immutable"; access_log off;
         try_files \$uri =404;
