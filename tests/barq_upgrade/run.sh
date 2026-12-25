@@ -66,6 +66,7 @@ if [[ "$WHAT" == upgrade ]]; then
     echo "▸ البداية: رعد القديم وبرق 0.11.2"
     put_raad old; hosts_on
     OUT=$(ex "rm -f /etc/nginx/conf.d/*.conf; $SYNC apply && systemctl start nginx && $INSTALL --binary /src/barq-old && $SYNC apply" 2>&1); check "التثبيت القديم" "[[ $? -eq 0 ]]"
+    LOG_OLD=$(ex "stat -c %U /var/log/barq/engine.log")
     OUT=$(get a.test https); check "الموقع يعمل عبر برق القديم" '[[ "$OUT" == *"edge=1 https=on"* ]]'
     check "(الشاهد: السرّ المشترك مكشوف قبل الترقية)" '[[ "$OUT" == *"stolen=$(yaml serve_origin_secret)"* ]]'
     OUT=$(ex "bash -c 'cp -a /src/new/modules/. /tmp/m/ 2>/dev/null || { mkdir /tmp/m; cp -a /src/new/modules/. /tmp/m/; }; cp /tmp/m/barq/install_barq.sh /tmp/m/barq/barq_lib.sh /opt/raad/modules/barq/; $INSTALL --binary /src/barq-new; rc=\$?; cp /src/old/modules/barq/install_barq.sh /opt/raad/modules/barq/; rm /opt/raad/modules/barq/barq_lib.sh; exit \$rc'" 2>&1); rc=$?
@@ -102,6 +103,7 @@ chmod +x /probe.sh'; docker exec -d "$NAME" bash -c '/probe.sh > /probe.log 2>&1
     check "السرّ نفسه، ولا ملف انتقال باقٍ" '[[ "$(yaml serve_origin_secret)" == "$SECRET" ]] && ! ex "test -e /etc/barq/secret.previous"'
     OUT=$(ex "curl -s -H 'Host: b.test' -H 'X-Forwarded-Proto: https' -H 'Barq-Proof: $SECRET' http://\$(cat /var/cpanel/mainip):8080/")
     check "السرّ المشترك القديم لم يعد مقبولًا" '[[ "$OUT" != *edge=1* ]]'
+    check "engine.log من التثبيت القديم صار ملك barq" '[[ "$LOG_OLD" == root && "$(ex "stat -c %U /var/log/barq/engine.log")" == barq ]]'
     OUT=$(ex "$INSTALL --binary /src/barq-new" 2>&1); check "إعادة التثبيت بلا تغيير تنجح" "[[ $? -eq 0 ]]"
 else
     echo "▸ تثبيت جديد"
@@ -125,6 +127,13 @@ B=$(get a.test https); check "والمسح ما زال مقبولًا" '[[ "$(ap
 sleep 0.5; check "والصفحة تغيّرت بعده" '[[ "$(get a.test https)" != "$B" ]]'
 ex "systemctl restart barq-store" ; sleep 1
 check "بعد إعادة تشغيل المخزن: الموقع 200 والمحرك سليم" '[[ "$(get a.test https)" == *id=* ]] && ex "curl -s http://127.0.0.1:7070/health" | grep -q "\"status\":\"ok\""'
+
+echo "▸ تدوير السجلات"
+OUT=$(ex "logrotate -f /etc/logrotate.d/barq" 2>&1); check "logrotate ينجح على سجلات برق" "[[ $? -eq 0 ]]"
+check "engine.log دُوِّر، والملف الجديد فارغ وملك barq" 'ex "ls /var/log/barq/engine.log[.-]* >/dev/null && ! test -s /var/log/barq/engine.log && test \$(stat -c %U /var/log/barq/engine.log) = barq"'
+ex "systemctl restart barq-engine"; sleep 2
+check "والمحرك يكتب فيه بعد التدوير، والمالك باقٍ" 'ex "test -s /var/log/barq/engine.log && test \$(stat -c %U /var/log/barq/engine.log) = barq"'
+OUT=$(ex "logrotate -f /etc/logrotate.d/barq" 2>&1); check "وتدوير ثانٍ ينجح" "[[ $? -eq 0 ]]"
 
 echo "▸ التدوير والحالة"
 OUT=$(ex "$CTL rotate-secret" 2>&1); check "rotate-secret ينجح" "[[ $? -eq 0 ]]"

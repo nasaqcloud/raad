@@ -1647,6 +1647,10 @@ check "لا سرّ ولا توكن يُمرَّر إلى log_info/log_warn/log_e
 check "raad.log يُنشأ ويُضبط 0600 لـ root في common.sh" \
     'grep -q "umask 077; : >> \"\$RAAD_LOG\"" modules/lib/common.sh && grep -q "chmod 0600 \"\$RAAD_LOG\"" modules/lib/common.sh'
 
+check "engine.log يُضبط مالكه barq قبل أول بدء للمحرك (وإلا فشل logrotate كل ليلة)" \
+    '[[ $(grep -n "chown -h barq:barq \"\$BARQ_LOGS/engine.log\"" modules/barq/install_barq.sh | cut -d: -f1) -lt $(grep -n "^write_engine_unit$" modules/barq/install_barq.sh | head -1 | cut -d: -f1) ]] &&
+     grep -q "runuser -u barq -- sh -c .umask 027" modules/barq/install_barq.sh'
+
 # وحدة barq-engine تُولَّد فعليًا (لا grep): /run يُمسح عند الإقلاع، وبلا RuntimeDirectory
 # فشلت الخدمة بـ 226/NAMESPACE بعد أول إعادة تشغيل على سيرفر التجربة وبقيت معطّلة أسبوعين
 render_barq_unit() {   # $1 = BARQ_RUN → نص الوحدة على stdout

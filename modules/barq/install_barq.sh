@@ -64,6 +64,15 @@ mkdir -p "$BARQ_ETC" "$BARQ_CACHE" "$BARQ_LOGS" "$BARQ_RUN"
 chown root:barq "$BARQ_ETC"; chmod 0750 "$BARQ_ETC"
 chown barq:barq "$BARQ_CACHE" "$BARQ_LOGS" "$BARQ_RUN"
 chmod 0750 "$BARQ_CACHE" "$BARQ_LOGS"; chmod 2770 "$BARQ_RUN"
+# systemd ينشئ engine.log بمالك root (StandardOutput=append)، وlogrotate يعمل بهوية barq (su barq barq)
+# فلا يفتحه: التدوير يفشل كل ليلة والسجل يكبر بلا حد. لذلك يُنشأ قبل أول بدء بمالكه الصحيح، وملف
+# تثبيت سابق يُصحَّح مالكه. المجلد ملك barq: ‎-h فلا يُتبع رابط، والإنشاء بهوية barq لا root.
+if [[ -e "$BARQ_LOGS/engine.log" ]]; then
+    chown -h barq:barq "$BARQ_LOGS/engine.log" || log_warn "برق: تعذّر ضبط مالك $BARQ_LOGS/engine.log — تدوير السجل سيفشل"
+else
+    runuser -u barq -- sh -c 'umask 027; : >> "$1"' sh "$BARQ_LOGS/engine.log" \
+        || log_warn "برق: تعذّر إنشاء $BARQ_LOGS/engine.log — تدوير السجل سيفشل"
+fi
 
 CHANGED=0
 
