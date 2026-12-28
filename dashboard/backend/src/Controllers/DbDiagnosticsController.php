@@ -9,7 +9,11 @@ use Raad\ApiException;
 use Raad\Services\CommandRunner;
 use Raad\Services\DbAudit;
 use Raad\Services\DbDiagnostics;
+use Raad\Services\DbFirstSetup;
+use Raad\Services\DbQuerySample;
 use Raad\Services\DbTuning;
+use Raad\Services\DbWatch;
+use Raad\Services\DbWpRules;
 use Raad\Services\JobRunner;
 use Raad\Services\Paths;
 use Raad\Services\Lang;
@@ -24,7 +28,11 @@ use Raad\Services\Lang;
  * POST /api/db/slowlog {action: on|off, seconds: 1|2|5|10}
  *      → نفس السكربت بمفاتيح slow_query_log/long_query_time فقط
  * POST /api/db/maintain {action: optimize|convert, database, table} | {action: remove_anonymous|drop_test_db}
- *      → modules/db_tuner/db_maintain.sh (مهمة خلفية مع ?async=1) — فقط على ما ظهر في الفحص الحالي
+ *      | {action: drop_index|clean_transients|clean_oembed|autoload_off|autoload_on, database, table[, index|option]}
+ *      | {action: cron_real|cron_undo, domain} | {action: sample, seconds: 10|20|60}
+ *      → modules/db_tuner/db_maintain.sh أو db_sample.sh أو wp_cron.sh (مهمة خلفية مع ?async=1) — فقط على ما ظهر في الفحص الحالي
+ * GET  /api/db/watch                   → المتابعة التلقائية: الوضع والتنبيهات وآخر تغيير
+ * POST /api/db/watch {mode: off|alert|safe} | {undo: true} → modules/db_tuner/db_watch.sh
  *
  * الأمان: كل قيمة تمر عبر DbTuning::validate (قائمة بيضاء + مدى + تطبيع)، والوسائط المُمرَّرة
  * للـ runner هي القيم المطبَّعة نفسها لا نص المستخدم. أي مدخل آخر → 422 قبل الوصول للـ runner.
@@ -35,6 +43,8 @@ class DbDiagnosticsController
     public const SLOWLOG_SECONDS = ['1', '2', '5', '10'];
     public const MAINTAIN_ACTIONS = ['optimize', 'convert', 'remove_anonymous', 'drop_test_db'];
     public const MAINTAIN_SCRIPT  = 'db_maintain';
+    /** إجراءات بسكربت آخر: [مفتاح السكربت، أول وسيط أو null] */
+    private const OTHER_SCRIPTS = ['cron_real' => ['wp_cron', 'real'], 'cron_undo' => ['wp_cron', 'undo'], 'sample' => ['db_sample', null]];
 
     private ?CommandRunner $runner;
     private ?DbDiagnostics $diag;
@@ -70,7 +80,7 @@ class DbDiagnosticsController
         $refresh = in_array($request['refresh'] ?? null, ['1', 'true', 1, true], true);
         $diag    = $this->diag()->get($refresh);
         $this->requireRunning($diag);
-        return DbTuning::suggest($diag);
+        return DbTuning::suggest($diag) + ['first_setup' => DbFirstSetup::plan($diag, $this->diag()->canRotateLogs())];
     }
 
     /**
@@ -111,7 +121,7 @@ class DbDiagnosticsController
         $result = $this->runner()->run(DbTuning::SCRIPT, $args, $args);
         $this->diag()->invalidateCache();
         return $result + ['reset' => $reset, 'settings' => $settings, 'restart' => $restart,
-                          'split' => DbTuning::split($settings), 'risk' => $risk];
+                          'split' => DbTuning::split($settings, is_array($diag['server'] ?? null) ? $diag['server'] : []), 'risk' => $risk];
     }
 
     /**
@@ -147,29 +157,84 @@ class DbDiagnosticsController
     {
         $body   = is_array($request['_body'] ?? null) ? $request['_body'] : [];
         $action = $body['action'] ?? null;
-        if (!is_string($action) || !in_array($action, self::MAINTAIN_ACTIONS, true)) {
-            throw new InvalidArgumentException(Lang::t('action يجب أن يكون optimize أو convert أو remove_anonymous أو drop_test_db'));
+        $extra  = is_string($action) && isset(DbWpRules::ACTION_FIELDS[$action]);
+        if (!is_string($action) || (!$extra && $action !== 'sample' && !in_array($action, self::MAINTAIN_ACTIONS, true))) {
+            throw new InvalidArgumentException(Lang::t('إجراء غير معروف'));
         }
-        $diag = $this->diag()->get(true);
-        $this->requireRunning($diag);
-        $args = self::maintainArgs($action, $body, is_array($diag['audit'] ?? null) ? $diag['audit'] : []);
+        if ($action === 'sample') {
+            $sec = is_int($body['seconds'] ?? null) ? (string) $body['seconds'] : ($body['seconds'] ?? null);
+            if (!in_array($sec, DbQuerySample::SECONDS, true)) {
+                throw new InvalidArgumentException(Lang::t('seconds يجب أن يكون 10 أو 20 أو 60'));
+            }
+            $args = [$sec];
+        } else {
+            $diag = $this->diag()->get(true);
+            $this->requireRunning($diag);
+            $args = $extra ? self::itemArgs($action, $body, is_array($diag['recommendations'] ?? null) ? $diag['recommendations'] : [])
+                : self::maintainArgs($action, $body, is_array($diag['audit'] ?? null) ? $diag['audit'] : []);
+        }
+        $script = self::OTHER_SCRIPTS[$action][0] ?? self::MAINTAIN_SCRIPT;
         $label = match ($action) {
             'optimize'         => Lang::t('OPTIMIZE للجدول {0}', $args[1] . '.' . $args[2]),
             'convert'          => Lang::t('تحويل {0} إلى InnoDB', $args[1] . '.' . $args[2]),
             'remove_anonymous' => Lang::t('حذف مستخدمي MySQL المجهولين'),
+            'drop_index'       => Lang::t('حذف الفهرس {0}', implode('.', array_slice($args, 1))),
+            'clean_transients' => Lang::t('حذف القيم المؤقتة المنتهية من {0}', $args[1]),
+            'clean_oembed'     => Lang::t('حذف صفوف oembed_cache من {0}', $args[1]),
+            'autoload_off'     => Lang::t('إيقاف التحميل التلقائي للخيار {0}', $args[3]),
+            'autoload_on'      => Lang::t('إعادة التحميل التلقائي للخيار {0}', $args[3]),
+            'cron_real'        => Lang::t('تشغيل cron حقيقي لموقع {0}', $args[1]),
+            'cron_undo'        => Lang::t('إعادة wp-cron المعتاد لموقع {0}', $args[1]),
+            'sample'           => Lang::t('عيّنة استعلامات ({0} ث)', $args[0]),
             default            => Lang::t('حذف قاعدة test الفارغة'),
         };
 
         if (JobRunner::isAsyncRequest($request)) {
             $job = (new JobRunner($this->runner()))->startSequence($label, [[
-                'script_key' => self::MAINTAIN_SCRIPT, 'allowed_args' => $args, 'args' => $args, 'label' => $label,
+                'script_key' => $script, 'allowed_args' => $args, 'args' => $args, 'label' => $label,
             ]]);
             $this->diag()->invalidateCache();
             return ['async' => true, 'success' => true, 'job' => $job, 'action' => $action];
         }
-        $result = $this->runner()->run(self::MAINTAIN_SCRIPT, $args, $args);
+        $result = $this->runner()->run($script, $args, $args);
         $this->diag()->invalidateCache();
         return $result + ['action' => $action];
+    }
+
+    /**
+     * GET /api/db/watch — يقرأ ملف الحالة وحده، فيعمل ولو كانت قاعدة البيانات متوقفة.
+     *
+     * @param array<string, mixed> $request
+     * @return array<string, mixed>
+     */
+    public function watch(array $request): array
+    {
+        return DbWatch::present(DbWatch::load($this->installDir . '/data'), time());
+    }
+
+    /**
+     * POST /api/db/watch   Body: {"mode": "off|alert|safe"} | {"undo": true}
+     *
+     * @param array<string, mixed> $request
+     * @return array<string, mixed>
+     */
+    public function setWatch(array $request): array
+    {
+        $body = is_array($request['_body'] ?? null) ? $request['_body'] : [];
+        $undo = $this->boolArg($body, 'undo');
+        if ($undo === array_key_exists('mode', $body)) {
+            throw new InvalidArgumentException(Lang::t('mode أو undo مطلوب'));
+        }
+        $i = $undo ? false : array_search($body['mode'], DbWatch::MODES, true);
+        if (!$undo && $i === false) {
+            throw new InvalidArgumentException(Lang::t('mode يجب أن يكون off أو alert أو safe'));
+        }
+        $arg    = $undo ? 'undo' : DbWatch::MODES[$i];
+        $result = $this->runner()->run('db_watch', [...DbWatch::MODES, 'undo'], [$arg]);
+        if ($undo) {
+            $this->diag()->invalidateCache();
+        }
+        return $result + ['watch' => $this->watch([])];
     }
 
     /**
@@ -208,6 +273,37 @@ class DbDiagnosticsController
         throw new ApiException($action === 'optimize'
             ? Lang::t('الجدول {0} ليس ضمن الجداول المجزّأة في الفحص الحالي', "{$db}.{$tbl}")
             : Lang::t('الجدول {0} ليس ضمن جداول MyISAM في الفحص الحالي', "{$db}.{$tbl}"), 409);
+    }
+
+    /**
+     * وسائط إجراء اختياري من سطر توصية: لا يُقبل إلا ما يطابق عنصراً ظهر في الفحص الجديد حرفياً،
+     * والوسائط المُرجَعة هي نسخة الفحص لا نص المستخدم.
+     *
+     * @param array<string, mixed> $body
+     * @param array<int, array<string, mixed>> $recs
+     * @return string[]
+     */
+    public static function itemArgs(string $action, array $body, array $recs): array
+    {
+        $fields = DbWpRules::ACTION_FIELDS[$action];
+        foreach ($fields as $f) {
+            if (!is_string($body[$f] ?? null) || $body[$f] === '') {
+                throw new InvalidArgumentException(Lang::t('{0} مطلوب', $f));
+            }
+        }
+        foreach ($recs as $r) {
+            foreach (is_array($r['items'] ?? null) ? $r['items'] : [] as $i) {
+                $a = is_array($i['action'] ?? null) ? $i['action'] : [];
+                if (($a['action'] ?? null) !== $action) {
+                    continue;
+                }
+                $vals = array_map(static fn (string $f): string => (string) ($a[$f] ?? ''), $fields);
+                if ($vals === array_map(static fn (string $f): string => $body[$f], $fields)) {
+                    return array_merge([self::OTHER_SCRIPTS[$action][1] ?? $action], $vals);
+                }
+            }
+        }
+        throw new ApiException(Lang::t('هذا العنصر لم يعد في الفحص الحالي — حدّث الصفحة'), 409);
     }
 
     /**

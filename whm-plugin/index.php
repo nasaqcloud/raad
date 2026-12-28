@@ -33,11 +33,15 @@ define('RAAD_VERSION', trim((string) @file_get_contents(RAAD_INSTALL_DIR . '/VER
 if (isset($_GET['raad_asset'])) {
     $asset = (string) $_GET['raad_asset'];
     $file  = RAAD_INSTALL_DIR . '/assets/' . $asset;
-    if (!preg_match('~^(?:fonts/[a-z0-9-]+\.woff2|raad-ui\.css)$~D', $asset) || !is_file($file)) {
+    if (!preg_match('~^(?:fonts/[a-z0-9-]+\.woff2|vendor/chart\.umd\.js|raad-ui\.css)$~D', $asset) || !is_file($file)) {
         http_response_code(404);
         exit;
     }
-    header('Content-Type: ' . (str_ends_with($asset, '.css') ? 'text/css; charset=utf-8' : 'font/woff2'));
+    header('Content-Type: ' . match (pathinfo($asset, PATHINFO_EXTENSION)) {
+        'css'   => 'text/css; charset=utf-8',
+        'js'    => 'text/javascript; charset=utf-8',
+        default => 'font/woff2',
+    });
     header('X-Content-Type-Options: nosniff');
     // الخطوط ثابتة الاسم والمحتوى؛ ملف التصميم يُطلب دائماً بـ v=<الإصدار-mtime>
     header('Cache-Control: private, max-age=31536000, immutable');
@@ -110,11 +114,9 @@ $RAAD_CSS_V = rawurlencode(RAAD_VERSION . '-' . (int) @filemtime(RAAD_INSTALL_DI
 ?>
 <link rel="preload" href="?raad_asset=fonts/<?php echo $RAAD_LANG === 'ar' ? 'plex-arabic' : 'inter'; ?>-500.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="?raad_asset=raad-ui.css&amp;v=<?php echo $RAAD_CSS_V; ?>">
-<!-- SRI: الملف الثابت dist/chart.umd.js (مُصغَّر أصلاً في 4.4.0) — مطابق لحزمة npm chart.js-4.4.0.tgz.
-     لا نستخدم chart.umd.min.js لأن jsDelivr يولّده ديناميكياً (غير مناسب لـ SRI). -->
-<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.js"
-        integrity="sha384-FcQlsUOd0TJjROrBxhJdUhXTUgNJQxTMcxZe6nHbaEfFL1zjQ+bq/uRoBQxb0KMo"
-        crossorigin="anonymous"></script>
+<!-- Chart.js 4.4.0 من assets/vendor (مطابق لحزمة npm chart.js-4.4.0.tgz) لا من CDN: سيرفر أو متصفح
+     لا يصل إلى الخارج كان يفقد صفحتي الأداء والمراقبة كاملتين، ومعهما سجل التغييرات والتراجع -->
+<script src="?raad_asset=vendor/chart.umd.js&amp;v=4.4.0"></script>
 
 <div id="raad-root" dir="<?php echo $RAAD_DIR; ?>" lang="<?php echo $RAAD_LANG; ?>" data-theme="light">
 <script>
@@ -181,7 +183,7 @@ $RAAD_NAV = [
     raad_t('التسريع')   => [['webserver', 'globe', raad_t('الويب سيرفر')], ['cache', 'bolt', raad_t('الكاش')], ['php', 'code', 'PHP'],
                     ['db', 'db', raad_t('قواعد البيانات')], ['tuning', 'spark', raad_t('الضبط الذكي')]],
     raad_t('الحماية')   => [['security', 'shield', raad_t('الحماية')], ['bot-protection', 'bot', raad_t('حماية البوتات')]],
-    raad_t('النظام')    => [['maint', 'settings', raad_t('الصيانة')], ['software', 'box', raad_t('البرامج')]],
+    raad_t('النظام')    => [['maint', 'settings', raad_t('الصيانة')], ['software', 'box', raad_t('البرامج والتحديثات')]],
 ];
 $RAAD_ICON = static fn (string $n): string => '<svg class="ico" aria-hidden="true"><use href="#i-' . $n . '"/></svg>';
 ?>
@@ -463,6 +465,8 @@ window.RAAD_LANGS = <?php echo json_encode(\Raad\Services\Lang::SUPPORTED, JSON_
         getDbDiagnostics:   (refresh = false) => apiFetch('GET', `/api/db/diagnostics${refresh ? '?refresh=1' : ''}`),
         getDbSuggest:       () => apiFetch('GET', '/api/db/suggest'),
         dbMaintain:         (body) => apiFetch('POST', '/api/db/maintain', body),
+        getDbWatch:         () => apiFetch('GET', '/api/db/watch'),
+        setDbWatch:         (body) => apiFetch('POST', '/api/db/watch', body),
         applyDbTune:        (body) => apiFetch('POST', '/api/db/tune', body),
         setDbSlowlog:       (action, seconds) => apiFetch('POST', '/api/db/slowlog',
             action === 'on' ? { action, seconds } : { action }),
@@ -483,6 +487,11 @@ window.RAAD_LANGS = <?php echo json_encode(\Raad\Services\Lang::SUPPORTED, JSON_
         // جاهزية النشر العام: فحص التوافق، مفتاح الأنماط التجريبية، التحقق من التحديثات
         getCompat:          () => apiFetch('GET',  '/api/system/compat'),
         setExperimental:    (enabled) => apiFetch('POST', '/api/system/experimental', { enabled }),
+        selfUpdate:         (action) => apiFetch('POST', '/api/system/update', { action, async: true }),
+        // البرامج: المثبَّت وإصداره + إضافات Apache وPHP الأساسية
+        getStackStatus:     () => apiFetch('GET', '/api/stack/status'),
+        getEssentials:      (profile, items = []) => apiFetch('GET', `/api/stack/essentials?profile=${encodeURIComponent(profile)}${items.length ? `&items=${encodeURIComponent(items.join(','))}` : ''}`),
+        essentialsAction:   (body) => apiFetch('POST', '/api/stack/essentials', { ...body, async: true }),
         getUpdateInfo:      (refresh = false) => apiFetch('GET', `/api/system/update${refresh ? '?refresh=1' : ''}`),
         // الصيانة: SSL، تحليل سجلات الوصول، طابور البريد، القرص، sysctl، قواعد Nginx الخاصة
         getMaintLogSources: () => apiFetch('GET', '/api/maint/logs/sources'),
@@ -616,7 +625,7 @@ window.RAAD_LANGS = <?php echo json_encode(\Raad\Services\Lang::SUPPORTED, JSON_
         return root;
     }
 
-    async function runLiveJob({ title, outputEl = null, fallbackText = t('تم التنفيذ بنجاح'), pollMs = 700, start: optStart } = {}, startFn = null) {
+    async function runLiveJob({ title, outputEl = null, fallbackText = t('تم التنفيذ بنجاح'), pollMs = 700, maxPollErrors = 12, start: optStart } = {}, startFn = null) {
         const starter = typeof startFn === 'function' ? startFn : optStart;
         if (typeof starter !== 'function') {
             throw new Error('runLiveJob requires a start function');
@@ -668,7 +677,7 @@ window.RAAD_LANGS = <?php echo json_encode(\Raad\Services\Lang::SUPPORTED, JSON_
                     transientErrors = 0;
                 } catch (pollErr) {
                     transientErrors += 1;
-                    if (transientErrors > 12) {
+                    if (transientErrors > maxPollErrors) {
                         throw pollErr;
                     }
                     await new Promise(r => setTimeout(r, pollMs));
@@ -752,7 +761,7 @@ window.RAAD_LANGS = <?php echo json_encode(\Raad\Services\Lang::SUPPORTED, JSON_
     }
     window.showToast = showToast;
 
-    function showConfirm(title, message) {
+    function showConfirm(title, message, { safe = false } = {}) {
         return new Promise(resolve => {
             const overlay = document.getElementById('confirm-overlay');
             const tEl     = document.getElementById('confirm-title');
@@ -762,6 +771,8 @@ window.RAAD_LANGS = <?php echo json_encode(\Raad\Services\Lang::SUPPORTED, JSON_
 
             tEl.textContent = title;
             bEl.textContent = message;
+            okBtn.classList.toggle('btn-danger', !safe);
+            okBtn.classList.toggle('btn-primary', safe);
             overlay.style.display = 'flex';
 
             const clean = (val) => {
@@ -1060,7 +1071,9 @@ async function loadUpdate() {
     const box = document.getElementById('st-update');
     if (!box || !u || !u.update_available) return;
     box.innerHTML = `<div class="callout info st-update">${icon('download')}<div>
-        ${t('إصدار جديد من رعد متاح: {0} (المثبّت {1}). للتحديث نفّذ من SSH:', ltr(`v${u.latest}`), ltr(`v${u.current}`))}
+        ${t('إصدار جديد من رعد متاح: {0} (المثبّت {1}).', ltr(`v${u.latest}`), ltr(`v${u.current}`))}
+        <a href="#" class="btn btn-primary btn-sm" data-view="software">${t('فتح صفحة التحديث')}</a>
+        <div class="st-muted">${t('أو من SSH:')}</div>
         <pre class="st-update-cmd">${escapeHtml(u.command)}</pre></div></div>`;
 }
 
@@ -3117,7 +3130,7 @@ Object.assign(PD_EVIDENCE, {
     avg_req_cpu_pct: t('معالج الطلب %'), max_children_reached: t('بلوغ الحد منذ البدء'), listen_queue: t('الطابور الآن'), max_listen_queue: t('أقصى طابور'),
     estimated_per_hour: t('ولادات/ساعة (من الأعمار)'), age_n: t('عمليات حية'), age_avg_s: t('متوسط العمر (ث)'), age_median_s: t('وسيط العمر (ث)'),
     age_min_s: t('أصغر عمر (ث)'), max_spare_servers: 'max_spare_servers', suggested_max_spare: t('max_spare المقترح'), suggested_start: t('start/min_spare المقترح'),
-    log_per_hour: t('من السجل/ساعة'),
+    log_per_hour: t('من السجل/ساعة'), file: t('الملف'), handler: t('السطر الحالي'), command: t('الأمر المكافئ'),
     measured: t('مقيس'), hit_rate_pct: t('معدّل الإصابة %'), num_cached_scripts: t('ملفات مخزَّنة'), scripts_pct: t('من السعة %'),
     memory_used_mb: t('ذاكرة مستخدمة MB'), memory_free_mb: t('ذاكرة حرّة MB'), wasted_pct: t('مهدور %'), wasted_mb: t('مهدور MB'),
     total_mb: t('إجمالي MB'), oom_restarts: t('إعادات تشغيل لنفاد الذاكرة'), verdict: t('الحكم'), measured_at: t('وقت القياس'),
@@ -3644,6 +3657,7 @@ function rowHtml(d, i) {
         : fpmOff
             ? `<span class="pd-badge warning" data-k="fpm-off" title="${escapeHtml(d.fpm_disabled_note || '')}">${t('PHP-FPM مُعطَّل')}</span>`
             : `<span class="pd-muted">${t('ليس PHP-FPM')}</span>`;
+    const cgi = d.cgi ? ` <span class="pd-badge warning" title="${escapeHtml(d.cgi.file)}">${t('CGI بطيء')}</span>` : '';
     const perHour = Number(d.churn?.per_hour) || 0;
     const ageBased = pdChurnFromAges(d.churn);
     const churnBadge = (d.churn?.warming_up
@@ -3675,7 +3689,7 @@ function rowHtml(d, i) {
         <td><span class="pd-caret">${open ? '▾' : '▸'}</span><span class="pd-dom pd-mono">${escapeHtml(d.domain)}</span>${d.is_wordpress ? '<span class="pd-badge wp">WP</span>' : ''}
             <div class="pd-sub">${escapeHtml(d.user || '')} · ${escapeHtml(PD_TYPES[d.type] || d.type || '')}${escapeHtml(alias)}</div></td>
         <td>${php}</td>
-        <td>${pm}</td>
+        <td>${pm}${cgi}</td>
         <td>${procs}</td>
         <td>${mem}</td>
         <td>${cpu}</td>
@@ -4344,7 +4358,16 @@ Object.assign(DD_EVIDENCE, {
     user: t('الحساب'), line: t('السطر'), rows: t('الصفوف'), mb: 'MB', free_mb: t('فارغ MB'), free_pct: t('فارغ %'),
     engine: t('المحرك'), column: t('العمود'), type: t('النوع'), next: t('القيمة التالية'), max: t('الحد الأقصى'), pct: t('المستهلك %'),
 });
+Object.assign(DD_EVIDENCE, {
+    site: t('الموقع'), option: t('الخيار'), index: t('الفهرس'), covered_by: t('يغني عنه'), match: t('التطابق'),
+    small_skipped: t('مكررة صغيرة لم تُعرض'), source: t('المصدر المحتمل'), seen: t('ما رأيناه'), requests: t('الطلبات'),
+    median: t('الوسيط'), p95: t('95% من الطلبات ≤'), per_request: t('مرات في الطلب'), biggest_term: t('مقالات أكبر تصنيف'),
+    files: t('الملفات'), vary_hits: t('طلبات guest.vary.php'), xmlrpc: t('طلبات xmlrpc'), answered: t('رُدّ عليها بـ 200'), hours: t('خلال ساعات'),
+    copy_of: t('نسخة من'), last_write: t('آخر كتابة'), at: t('التاريخ'), real_cron: t('عليه cron حقيقي'),
+});
 const DD_EVIDENCE_HIDE = new Set(['top_options', 'reclaimable_bytes', 'bytes', 'free_bytes']);
+/** أعمدة طويلة تلتف كي يبقى زر السطر ظاهراً */
+const DD_WRAP = new Set(['index', 'covered_by', 'option', 'files', 'seen']);
 const DD_CAT = {
     performance: t('الأداء'),
     security:    t('الأمان'),
@@ -4369,11 +4392,51 @@ const DD_FIX = {
         title() { return t('حذف قاعدة test الفارغة'); },
         body:  t('ستُحذف قاعدة test (فارغة — لا جداول فيها) وصلاحيات test% الافتراضية التي تسمح لأي مستخدم بإنشاء قواعد test_*. متابعة؟'),
     },
+    drop_index: {
+        title(db, tb, a) { return t('حذف الفهرس {0}', `${db}.${tb}.${a.index}`); },
+        body:  t('سيُحذف الفهرس وحده، ولا تُمس أي بيانات. نتأكد قبله من جديد أن فهرساً آخر يغني عنه، ونحفظ أمر إعادته ليظهر في هذه الصفحة. إن كان الجدول مشغولاً يتوقف الأمر بعد 10 ثوانٍ بلا تغيير. متابعة؟'),
+        btn:   t('احذف الفهرس'),
+    },
+    clean_transients: {
+        title(db) { return t('حذف القيم المؤقتة المنتهية من {0}', db); },
+        body:  t('يُحذف المنتهي فقط، على دفعات صغيرة كي لا ينتظر الزوار. لا نسخة احتياطية: القيمة المنتهية لا يقرؤها ووردبريس أصلاً. متابعة؟'),
+        btn:   t('احذف المنتهي'),
+    },
+    clean_oembed: {
+        title(db) { return t('حذف صفوف oembed_cache من {0}', db); },
+        body:  t('تُحفظ أولاً نسخة من هذه الصفوف في /opt/raad/snapshots/db ويُطبع أمر استعادتها في السجل، ثم تُحذف على دفعات. المقالات نفسها لا تُمس. تضمين حُذف مصدره الأصلي قد لا يعود إلا من النسخة. متابعة؟'),
+        btn:   t('انسخ واحذف'),
+    },
+    autoload_off: {
+        title(db, tb, a) { return t('إيقاف التحميل التلقائي للخيار {0}', a.option); },
+        body:  t('الخيار وقيمته يبقيان كما هما، ويُقرأ عند طلبه فقط. افعل هذا لخيار لا تحتاجه كل صفحة، وافتح الموقع بعده. زر الإعادة يظهر في هذه الصفحة. متابعة؟'),
+        btn:   t('أوقف تحميله'),
+    },
+    autoload_on: {
+        title(db, tb, a) { return t('إعادة التحميل التلقائي للخيار {0}', a.option); },
+        body:  t('تعود القيمة السابقة لـ autoload كما كانت قبل الإيقاف. متابعة؟'),
+        btn:   t('أعده'),
+    },
+    cron_real: {
+        title(db, tb, a) { return t('تشغيل cron حقيقي لموقع {0}', a.domain); },
+        body:  t('1) تُشغَّل مهام الموقع مرة للتأكد. 2) تُضاف مهمة كل 5 دقائق في cron الحساب. 3) يُضاف سطر DISABLE_WP_CRON إلى wp-config.php بعد نسخة احتياطية. إن فشلت خطوة يعود ما قبلها كما كان. متابعة؟'),
+        btn:   t('استعمل cron حقيقياً'),
+    },
+    cron_undo: {
+        title(db, tb, a) { return t('إعادة wp-cron المعتاد لموقع {0}', a.domain); },
+        body:  t('يُحذف السطر الذي أضافه رعد من wp-config.php ثم مهمة cron التي أضافها. متابعة؟'),
+        btn:   t('تراجع'),
+    },
+    sample: {
+        title(db, tb, a) { return t('عيّنة استعلامات ({0} ث)', a.seconds); },
+        body:  t('يسجّل الخادم كل الاستعلامات خلال هذه المدة في ملف مؤقت، ثم يُلخَّص ويُحذف. قد يبطؤ الخادم قليلاً أثناءها. الملخص بلا أي قيم: لا نصوص ولا عناوين ولا بيانات زوار. متابعة؟'),
+    },
 };
 let ddCatFilter = 'all';
 
 let ddData = null;
 let ddSuggest = null;
+let ddWatch = null;
 let ddValues = {};      // المفتاح → القيمة في النموذج
 let ddLoading = false;
 let ddBusy = false;
@@ -4422,10 +4485,13 @@ function buildHTML() {
         <div id="dd-score" class="dd-score"></div>
         <div id="dd-summary" class="dd-summary"></div>
         <div id="dd-budget" class="dd-budget"></div>
+        <div id="dd-first"></div>
+        <div id="dd-watch"></div>
         <div id="dd-recs" class="dd-recs"></div>
         <div id="dd-tune" class="dd-tune"></div>
         <div id="dd-storage" class="dd-section"></div>
         <div id="dd-wp" class="dd-section"></div>
+        <div id="dd-sample" class="dd-section"></div>
         <div id="dd-slow" class="dd-section"></div>
         <div class="dd-out-wrap" id="dd-out-wrap" hidden>
             <div class="dd-out-title" id="dd-out-title"></div>
@@ -4453,9 +4519,27 @@ function buildHTML() {
     .dd-bar { display:flex; height:26px; border-radius:8px; overflow:hidden; border:1px solid var(--border); }
     .dd-bar > div { display:flex; align-items:center; justify-content:center; font-size:11px; color:#fff; min-width:0; overflow:hidden; white-space:nowrap; }
     .dd-seg-php { background:#6366f1; } .dd-seg-mysql { background:#0ea5e9; }
-    .dd-seg-web { background:#a855f7; } .dd-seg-os { background:#64748b; } .dd-seg-free { background:#16a34a; }
+    .dd-seg-web { background:#a855f7; } .dd-seg-other { background:#0891b2; } .dd-seg-os { background:#64748b; } .dd-seg-free { background:#16a34a; }
     .dd-bar-legend { display:flex; flex-wrap:wrap; gap:12px; margin-top:8px; font-size:11.5px; color:var(--text-secondary); }
     .dd-bar-legend i { display:inline-block; width:10px; height:10px; border-radius:3px; margin-inline-end:5px; }
+    .dd-first { border:1px solid var(--accent); border-radius:12px; background:var(--bg-input); padding:14px 16px; margin-bottom:16px; }
+    .dd-first p { font-size:12.5px; color:var(--text-secondary); line-height:1.7; margin:0 0 10px; }
+    .dd-first.dd-watch { border-color:var(--border); }
+    .dd-watch-state { font-size:13px; margin-top:12px; }
+    .dd-watch-list { list-style:none; margin:10px 0 0; padding:0; display:grid; gap:10px; font-size:12.5px; line-height:1.7; }
+    .dd-watch .dd-badge { white-space:nowrap; display:inline-block; }
+    .dd-watch-change { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; margin-top:12px; padding-top:12px; border-top:1px solid var(--border); font-size:12.5px; }
+    .dd-watch-log { margin-top:12px; font-size:12.5px; }
+    .dd-watch-log summary { cursor:pointer; color:var(--text-secondary); }
+    .dd-first-kept { font-size:11.5px; color:var(--text-muted); line-height:1.8; margin-top:8px; }
+    @media (max-width:640px) {
+        .dd-first .dd-table, .dd-first tbody { display:block; min-width:0; width:100%; }
+        .dd-first thead { display:none; }
+        .dd-first tr { display:flex; flex-wrap:wrap; gap:4px 18px; padding:10px 0; border-bottom:1px solid var(--border); }
+        .dd-first .dd-table td { display:block; border:0; padding:0; white-space:normal; }
+        .dd-first .dd-table td:first-child, .dd-first .dd-table td:last-child { flex-basis:100%; }
+        .dd-first td[data-h]::before { content:attr(data-h) ": "; font-size:11.5px; color:var(--text-muted); }
+    }
     .dd-recs { display:flex; flex-direction:column; gap:10px; margin-bottom:18px; }
     .dd-rec { border:1px solid var(--border); border-inline-start-width:4px; border-radius:10px; padding:11px 13px; background:var(--bg-input); }
     .dd-rec.critical { border-inline-start-color:var(--danger); } .dd-rec.warning { border-inline-start-color:var(--warning); }
@@ -4492,6 +4576,7 @@ function buildHTML() {
     .dd-filter button.active { border-color:var(--accent); color:var(--accent); font-weight:700; }
     .dd-cat { font-size:10.5px; padding:1px 7px; border-radius:20px; background:var(--bg-card); border:1px solid var(--border); color:var(--text-muted); }
     .dd-items { margin-top:8px; max-height:300px; overflow:auto; border:1px solid var(--border); border-radius:8px; background:var(--bg-card); }
+    .dd-items table.dd-table td.dd-long { white-space:normal; overflow-wrap:anywhere; min-width:110px; }
     .dd-items table.dd-table td.dd-wrap { white-space:normal; font-family:var(--font-mono); direction:ltr; font-size:11px; min-width:320px; }
     .dd-section { margin-top:18px; }
     .dd-sec-title { font-size:13px; font-weight:700; margin-bottom:8px; }
@@ -4499,10 +4584,11 @@ function buildHTML() {
     table.dd-table { width:100%; border-collapse:collapse; font-size:12px; }
     table.dd-table th, table.dd-table td { padding:6px 9px; border-bottom:1px solid var(--border); text-align:start; white-space:nowrap; }
     table.dd-table th { color:var(--text-secondary); font-weight:600; font-size:11.5px; }
-    .dd-badge { font-size:10px; padding:1px 6px; border-radius:20px; border:1px solid var(--border); margin-inline-start:5px; }
+    .dd-badge { unicode-bidi:isolate; font-size:10px; padding:1px 6px; border-radius:20px; border:1px solid var(--border); margin-inline-start:5px; }
     .dd-badge.def { color:var(--text-muted); } .dd-badge.file { color:var(--accent); } .dd-badge.raad { color:var(--success); }
     .dd-badge.pending { color:var(--warning); }
     .dd-badge.dyn { color:var(--success); } .dd-badge.static { color:var(--warning); }
+    .dd-sel { background:var(--bg-input); border:1px solid var(--border); border-radius:6px; padding:4px 7px; color:var(--text-primary); font-size:12px; }
     .dd-in { width:130px; background:var(--bg-input); border:1px solid var(--border); border-radius:6px;
              padding:4px 7px; color:var(--text-primary); font-family:var(--font-mono); direction:ltr; font-size:12px; }
     .dd-in.changed { border-color:var(--success); }
@@ -4523,6 +4609,7 @@ async function load(refresh, gen) {
     setMeta(t('جارٍ القياس…'));
     const btn = document.getElementById('dd-refresh');
     if (btn) btn.disabled = true;
+    loadWatch(gen);
     try {
         const data = await API.getDbDiagnostics(refresh);
         if (gen !== ddGen) return;
@@ -4536,6 +4623,7 @@ async function load(refresh, gen) {
                 if (gen !== ddGen) return;
                 ddSuggest = s;
                 ddValues = {};
+                renderFirstSetup();
                 renderTune();
             } catch (e) {
                 if (gen === ddGen) renderTuneError(e?.message || String(e));
@@ -4577,6 +4665,7 @@ function render() {
     renderRecs(d.recommendations || []);
     renderStorage(d.storage || {});
     renderWp(d.wordpress || {});
+    renderSample(d.wp_report || {});
     renderSlow(d.slowlog || {});
     renderNotes(d.notes || []);
 }
@@ -4640,9 +4729,10 @@ function renderBudget(b) {
     if (!total) { el.innerHTML = ''; return; }
     const web = (Number(b.apache_rss_mb) || 0) + (Number(b.nginx_rss_mb) || 0);
     const segs = [
-        ['dd-seg-php', 'PHP-FPM', Number(b.php_worst_mb) || 0],
+        ['dd-seg-php', 'PHP', Number(b.php_worst_mb) || 0],
         ['dd-seg-mysql', 'MariaDB', Number(b.mysql_total_mb) || 0],
         ['dd-seg-web', 'Apache/nginx', web],
+        ['dd-seg-other', t('خدمات أخرى'), Number(b.other_rss_mb) || 0],
         ['dd-seg-os', t('النظام'), Number(b.os_reserve_mb) || 0],
         ['dd-seg-free', t('متبقٍّ'), Math.max(0, Number(b.free_mb) || 0)],
     ];
@@ -4702,10 +4792,10 @@ function itemsTable(items) {
     const body = items.map((it) => {
         const tds = cols.map((k) => k === 'line'
             ? `<td class="dd-wrap">${escapeHtml(fmt(it[k] ?? ''))}</td>`
-            : `<td class="${['database', 'table', 'user', 'column', 'type'].includes(k) ? 'dd-mono' : ''}">${escapeHtml(it[k] == null ? '—' : fmt(it[k]))}</td>`).join('');
+            : `<td class="${DD_WRAP.has(k) ? 'dd-long' : ['database', 'table', 'user', 'column', 'type'].includes(k) ? 'dd-mono' : ''}">${escapeHtml(it[k] == null ? '—' : fmt(it[k]))}</td>`).join('');
         const a = it.action;
         const btn = a ? `<td><button type="button" class="btn btn-ghost btn-sm dd-fix" data-action="${escapeHtml(a.action)}"
-                data-db="${escapeHtml(a.database || '')}" data-table="${escapeHtml(a.table || '')}">${escapeHtml(DD_FIX[a.action]?.btn || a.action)}</button></td>` : (hasAct ? '<td></td>' : '');
+                data-args="${escapeHtml(JSON.stringify(a))}">${escapeHtml(DD_FIX[a.action]?.btn || a.action)}</button></td>` : (hasAct ? '<td></td>' : '');
         return `<tr>${tds}${btn}</tr>`;
     }).join('');
     return `<div class="dd-items"><table class="dd-table"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>`;
@@ -4768,17 +4858,16 @@ function drawRecs() {
 }
 
 /** إصلاح بضغطة: تأكيد صريح ثم مهمة خلفية بسجل حي، ثم إعادة الفحص. */
-async function runFix(action, db, table, gen) {
+async function runFix(args, gen) {
     if (ddBusy) return;
-    const f = DD_FIX[action];
+    const f = DD_FIX[args.action];
     if (!f) return;
-    const title = f.title(db, table);
+    const title = f.title(args.database, args.table, args);
     const ok = await showConfirm(title, f.body);
     if (!ok) return;
     ddBusy = true;
     try {
-        const body = { action, async: true };
-        if (db) { body.database = db; body.table = table; }
+        const body = { ...args, async: true };
         await runLiveJob({ title, start: () => API.dbMaintain(body) });
         if (gen !== ddGen) return;
         showToast(t('اكتمل: {0}', title), 'success');
@@ -4818,6 +4907,123 @@ function fmt(v) {
 function renderTuneError(msg) {
     const el = document.getElementById('dd-tune');
     if (el) el.innerHTML = `<div class="dd-muted" style="font-size:12.5px">${t('تعذّر جلب القيم المقترحة: {0}', escapeHtml(msg))}</div>`;
+}
+
+// الإعداد الأول: يظهر ما دامت توجد قيم آمنة لم تُضبط بعد، ويختفي بعد تطبيقها
+function renderFirstSetup() {
+    const el = document.getElementById('dd-first');
+    if (!el) return;
+    const f = ddSuggest?.first_setup || {};
+    if (f.status !== 'ready') { el.innerHTML = ''; return; }
+    const rows = (f.items || []).map((i) => `<tr>
+        <td class="dd-mono">${escapeHtml(i.key)}</td>
+        <td data-h="${t('الحالي')}"><bdi class="dd-mono" dir="ltr">${escapeHtml(String(i.current_h ?? '—'))}</bdi></td>
+        <td data-h="${t('الجديد')}"><bdi class="dd-mono dd-good" dir="ltr">${escapeHtml(String(i.value_h))}</bdi></td>
+        <td class="dd-reason">${escapeHtml(i.reason || '')}${i.dynamic ? '' : ` <span class="dd-badge static">${t('يلزم إعادة تشغيل')}</span>`}</td>
+    </tr>`).join('');
+    const kept = (f.kept || []).map((k) => `<div><span class="dd-mono">${escapeHtml(k.key)}</span>: ${escapeHtml(k.reason)}</div>`).join('');
+    el.innerHTML = `<div class="dd-first">
+        <div class="dd-sec-title">${t('الإعداد الأول لقاعدة البيانات')}</div>
+        <p>${t('قيم آمنة محسوبة من حجم بياناتك والذاكرة المتبقية بعد بقية الخدمات. لا تُمَس الإعدادات التي ضبطتها بنفسك، ولا يُعاد تشغيل قاعدة البيانات.')}</p>
+        <div class="dd-table-wrap"><table class="dd-table">
+            <thead><tr><th>${t('الإعداد')}</th><th>${t('الحالي')}</th><th>${t('الجديد')}</th><th>${t('لماذا')}</th></tr></thead>
+            <tbody>${rows}</tbody>
+        </table></div>
+        ${kept ? `<div class="dd-first-kept">${t('تبقى كما هي:')}${kept}</div>` : ''}
+        <div class="dd-actions"><button type="button" class="btn btn-primary btn-sm" id="dd-first-apply">${t('تطبيق هذه القيم')}</button></div>
+    </div>`;
+}
+
+async function applyFirstSetup(gen) {
+    if (ddBusy) return;
+    const f = ddSuggest?.first_setup || {};
+    if (f.status !== 'ready') return;
+    const lines = (f.items || []).map((i) => `${i.key}: ${i.value_h}`).join('\n');
+    const ok = await showConfirm(t('الإعداد الأول لقاعدة البيانات'),
+        t('ستُطبَّق هذه القيم بلا إعادة تشغيل قاعدة البيانات، مع نسخة احتياطية للتراجع:\n{0}', lines));
+    if (ok) await postTune({ settings: f.settings }, gen);
+}
+
+// المتابعة التلقائية: مستقلة عن التشخيص، فتظهر ولو كانت قاعدة البيانات متوقفة
+async function loadWatch(gen) {
+    try {
+        const w = await API.getDbWatch();
+        if (gen === ddGen) renderWatch(w);
+    } catch (e) {
+        const el = document.getElementById('dd-watch');
+        if (gen === ddGen && el) el.innerHTML = `<div class="dd-muted" style="font-size:12.5px">${t('تعذّرت قراءة حالة المتابعة: {0}', escapeHtml(e?.message || String(e)))}</div>`;
+    }
+}
+
+function renderWatch(w) {
+    const el = document.getElementById('dd-watch');
+    if (!el) return;
+    ddWatch = w;
+    const when = (s) => escapeHtml(new Date(s * 1000).toLocaleString(RAAD_LOCALE, { dateStyle: 'medium', timeStyle: 'short' }));
+    const modes = [['off', t('متوقفة')], ['alert', t('تنبيه فقط')], ['safe', t('تطبيق الآمن')]];
+    const state = {
+        off:        t('لا يُفحص شيء.'),
+        collecting: t('يجمع القياس. أول حكم يحتاج أياماً متتالية، فلا تنبيه من يوم واحد.'),
+        watching:   t('آخر تغيير تحت المراقبة، ويعود وحده إن قلّت الذاكرة أو ساءت الأرقام.'),
+        attention:  t('نتيجة تكررت عدة أيام وتحتاج نظرك.'),
+        stale:      t('الفحص اليومي متوقف. راجع خدمة cron على السيرفر.'),
+        ok:         t('لا شيء يحتاج تغييراً.'),
+    }[w.status] || '';
+    const bdi = (v) => `<bdi class="dd-mono" dir="ltr">${escapeHtml(String(v))}</bdi>`;
+    const alerts = (w.alerts || []).map((a) => `<li><strong>${escapeHtml(a.title)}</strong>
+        <span class="dd-badge">${t('{0} فحوص متتالية', escapeHtml(String(a.days)))}</span>
+        ${a.suggested ? `<div>${t('{0}: من {1} إلى {2}', bdi(a.key), bdi(a.current), bdi(a.suggested))}</div>` : ''}
+        ${a.held ? `<div class="dd-muted">${escapeHtml(a.held)}</div>` : ''}</li>`).join('');
+    const c = w.change;
+    const change = c && ['watching', 'confirmed'].includes(c.state) ? `<div class="dd-watch-change">
+        <div>${t('آخر تغيير: {0} من {1} إلى {2}', bdi(c.key), bdi(c.old), bdi(c.new))}
+            <span class="dd-badge">${c.state === 'watching' ? t('تحت المراقبة') : t('ثبت')}</span>
+            <span class="dd-muted">${when(c.at)}</span></div>
+        ${c.can_undo ? `<button type="button" class="btn btn-ghost btn-sm" id="dd-watch-undo">${t('تراجع')}</button>` : ''}</div>` : '';
+    const events = (w.events || []).map((e) => `<li><span class="dd-muted">${when(e.at)}</span> ${escapeHtml(e.text)}</li>`).join('');
+    el.innerHTML = `<div class="dd-first dd-watch">
+        <div class="dd-sec-title">${t('المتابعة التلقائية')}</div>
+        <p>${t('فحص يومي في أهدأ ساعة يقيس آخر يوم وحده. «تطبيق الآمن» يغيّر إعداداً واحداً كل مرة بعد 3 نتائج متتالية، ولا يعيد تشغيل قاعدة البيانات ولا يمس الجداول.')}</p>
+        <div class="dd-actions" style="margin-top:0" role="group" aria-label="${t('وضع المتابعة')}">${modes.map(([m, label]) =>
+            `<button type="button" class="btn btn-sm ${w.mode === m ? 'btn-primary' : 'btn-ghost'} dd-watch-mode" data-mode="${m}" aria-pressed="${w.mode === m}">${label}</button>`).join('')}</div>
+        <div class="dd-watch-state">${state}${w.last && w.mode !== 'off' ? ` <span class="dd-muted">${t('آخر فحص: {0}', when(w.last.at))}</span>` : ''}</div>
+        ${alerts ? `<ul class="dd-watch-list">${alerts}</ul>` : ''}${change}
+        ${events ? `<details class="dd-watch-log"><summary>${t('السجل')}</summary><ul class="dd-watch-list">${events}</ul></details>` : ''}
+    </div>`;
+}
+
+async function setWatchMode(mode, gen) {
+    if (ddBusy || !ddWatch || mode === ddWatch.mode) return;
+    if (mode === 'safe') {
+        const ok = await showConfirm(t('تطبيق الآمن تلقائياً'),
+            t('سيغيّر رعد وحده إعداداً واحداً كل مرة، بعد 3 نتائج متتالية وبذاكرة متاحة كافية، ويعيده إن ساءت الأرقام. كل تغيير يظهر هنا وفي سجل التغييرات مع زر تراجع. متابعة؟'));
+        if (!ok) return;
+    }
+    await postWatch({ mode }, t('حُفظ وضع المتابعة'), gen);
+}
+
+async function undoWatch(gen) {
+    const c = ddWatch?.change;
+    if (ddBusy || !c?.can_undo) return;
+    const ok = await showConfirm(t('التراجع عن آخر تغيير'),
+        t('يعود {0} من {1} إلى {2} فوراً بلا إعادة تشغيل، ولا تعيد المتابعة تغييره قبل 30 يوماً. متابعة؟', c.key, c.new, c.old));
+    if (ok && await postWatch({ undo: true }, t('أُعيدت القيمة السابقة'), gen)) load(true, gen);
+}
+
+async function postWatch(body, done, gen) {
+    ddBusy = true;
+    try {
+        const r = await API.setDbWatch(body);
+        if (gen !== ddGen) return false;
+        if (r.watch) renderWatch(r.watch);
+        showToast(r.success ? done : (r.output || t('فشلت العملية')), r.success ? 'success' : 'error');
+        return !!r.success;
+    } catch (e) {
+        if (gen === ddGen) showToast(e?.message || t('فشلت العملية'), 'error');
+        return false;
+    } finally {
+        ddBusy = false;
+    }
 }
 
 function renderTune() {
@@ -4936,6 +5142,44 @@ function renderWp(w) {
         </table></div>`;
 }
 
+/** الدومين إن عُرف من wp-config.php، وإلا اسم القاعدة. */
+function siteOf(db) {
+    const names = ddData?.wp_report?.domains?.[db];
+    return names?.length ? `${names.join(t('، '))} (${db})` : db;
+}
+
+function renderSample(w) {
+    const el = document.getElementById('dd-sample');
+    if (!el) return;
+    if (!w.available) { el.innerHTML = ''; return; }
+    const s = w.sample;
+    const pat = (p) => `<tr>
+        <td>${escapeHtml(String(p.per_request))}</td><td>${escapeHtml(String(p.requests))}</td>
+        <td>${escapeHtml(p.hint || '—')}</td><td class="dd-mono dd-reason">${escapeHtml(p.pattern || '')}</td></tr>`;
+    const sites = (s?.databases || []).map((d) => {
+        const rows = (d.repeated?.length ? d.repeated : d.top || []).slice(0, 5).map(pat).join('');
+        return `<div style="margin-top:12px">
+            <div><strong><bdi>${escapeHtml(siteOf(d.database))}</bdi></strong>
+                <span class="dd-badge">${t('{0} طلب', escapeHtml(String(d.requests)))}</span>
+                <span class="dd-badge ${d.median >= 100 ? 'dd-bad' : ''}">${t('الوسيط {0} استعلام في الطلب', escapeHtml(String(d.median)))}</span>
+                <span class="dd-badge">${t('95% من الطلبات ≤ {0}', escapeHtml(String(d.p95)))}</span>
+                <span class="dd-badge">${t('الأقصى {0}', escapeHtml(String(d.max)))}</span></div>
+            <div class="dd-table-wrap" style="margin-top:6px"><table class="dd-table">
+                <thead><tr><th>${t('مرات في الطلب')}</th><th>${t('الطلبات')}</th><th>${t('المصدر المحتمل')}</th><th>${t('النمط')}</th></tr></thead>
+                <tbody>${rows}</tbody></table></div>
+        </div>`;
+    }).join('');
+    const opts = [10, 20, 60].map((n) => `<option value="${n}" ${n === 20 ? 'selected' : ''}>${t('{0} ثانية', n)}</option>`).join('');
+    el.innerHTML = `<div class="dd-sec-title">${t('كم استعلاماً يحتاج كل طلب؟')}</div>
+        <p class="dd-lead" style="margin-bottom:8px">${t('سجل البطء لا يرى صفحة تشغّل مئات الاستعلامات السريعة. عيّنة قصيرة تعدّها لكل طلب PHP وتُظهر ما يتكرر داخله. لا تعمل إلا حين تضغط.')}</p>
+        <div class="dd-actions" style="margin-top:0">
+            <select class="dd-sel" id="dd-sample-sec">${opts}</select>
+            <button type="button" class="btn btn-primary btn-sm" id="dd-sample-run">${t('خذ عيّنة')}</button>
+            ${s ? `<span class="dd-muted" style="font-size:12px">${t('آخر عيّنة: {0}، {1} استعلام في {2} ث', escapeHtml(new Date(s.at * 1000).toLocaleString(RAAD_LOCALE)), escapeHtml(fmt(s.queries)), escapeHtml(String(s.seconds)))}${s.cut ? ` · ${t('انتهت مبكراً لكبر الملف')}` : ''}</span>` : ''}
+        </div>
+        ${s && !sites ? `<div class="dd-muted" style="font-size:12.5px;margin-top:8px">${t('لم يبدأ طلب وينتهِ داخل العيّنة. جرّب مدة أطول أو وقتاً أنشط.')}</div>` : sites}`;
+}
+
 function renderSlow(sl) {
     const el = document.getElementById('dd-slow');
     if (!el) return;
@@ -4945,7 +5189,8 @@ function renderSlow(sl) {
         <td>${t('{0} ث', escapeHtml(String(q.total_time_s)))}</td>
         <td>${t('{0} ث', escapeHtml(String(q.avg_time_s)))}</td>
         <td>${escapeHtml(String(q.avg_examined))} / ${escapeHtml(String(q.avg_sent))}</td>
-        <td>${escapeHtml((q.databases || []).join(t('، ')))}</td>
+        <td>${escapeHtml((q.databases || []).map(siteOf).join(t('، ')))}</td>
+        <td>${escapeHtml(q.hint || '—')}</td>
         <td class="dd-mono dd-reason">${escapeHtml(q.pattern || '')}</td></tr>`).join('');
     el.innerHTML = `<div class="dd-sec-title">${t('سجل الاستعلامات البطيئة')}</div>
         <div class="dd-actions" style="margin:0 0 10px">
@@ -4956,8 +5201,8 @@ function renderSlow(sl) {
                 : `<button type="button" class="btn btn-primary btn-sm" id="dd-slow-on">${t('تشغيل سجل البطء (2 ثانية)')}</button>`}
         </div>
         ${p ? `<div class="dd-table-wrap"><table class="dd-table">
-            <thead><tr><th>${t('المرات')}</th><th>${t('الزمن الكلي')}</th><th>${t('المتوسط')}</th><th>${t('مفحوص/معاد')}</th><th>${t('القاعدة')}</th><th>${t('النمط')}</th></tr></thead>
-            <tbody>${rows || `<tr><td colspan="6" class="dd-muted">${t('لا مدخلات في الذيل المقروء')}</td></tr>`}</tbody>
+            <thead><tr><th>${t('المرات')}</th><th>${t('الزمن الكلي')}</th><th>${t('المتوسط')}</th><th>${t('مفحوص/معاد')}</th><th>${t('الموقع')}</th><th>${t('المصدر المحتمل')}</th><th>${t('النمط')}</th></tr></thead>
+            <tbody>${rows || `<tr><td colspan="7" class="dd-muted">${t('لا مدخلات في الذيل المقروء')}</td></tr>`}</tbody>
           </table></div>` : `<div class="dd-muted" style="font-size:12.5px">${t('لا ملف سجل مقروء.')}</div>`}`;
 }
 
@@ -4981,6 +5226,10 @@ function showOutput(title, text) {
 async function onDbClick(e) {
     const gen = ddGen;
     if (e.target.closest('#dd-refresh')) { load(true, gen); return; }
+    if (e.target.closest('#dd-first-apply')) { await applyFirstSetup(gen); return; }
+    if (e.target.closest('#dd-watch-undo')) { await undoWatch(gen); return; }
+    const modeBtn = e.target.closest('.dd-watch-mode');
+    if (modeBtn) { await setWatchMode(modeBtn.dataset.mode, gen); return; }
     if (e.target.closest('#dd-apply'))   { await applyTune(false, gen); return; }
     if (e.target.closest('#dd-reset'))   { await applyTune(true, gen); return; }
     if (e.target.closest('#dd-slow-on'))  { await setSlowlog('on', gen); return; }
@@ -4988,7 +5237,15 @@ async function onDbClick(e) {
     const catBtn = e.target.closest('.dd-cat-btn');
     if (catBtn) { ddCatFilter = catBtn.dataset.cat || 'all'; drawRecs(); return; }
     const fixBtn = e.target.closest('.dd-fix');
-    if (fixBtn) { await runFix(fixBtn.dataset.action, fixBtn.dataset.db || '', fixBtn.dataset.table || '', gen); return; }
+    if (fixBtn) {
+        const args = fixBtn.dataset.args ? JSON.parse(fixBtn.dataset.args) : { action: fixBtn.dataset.action };
+        await runFix(args, gen);
+        return;
+    }
+    if (e.target.closest('#dd-sample-run')) {
+        await runFix({ action: 'sample', seconds: Number(document.getElementById('dd-sample-sec')?.value || 20) }, gen);
+        return;
+    }
     const recBtn = e.target.closest('.dd-rec-apply');
     if (recBtn) { await applyRec(recBtn.dataset.rec, gen); return; }
 }
@@ -5637,14 +5894,15 @@ async function loadStatusCards() {
     // ── View Module: software.js ──
     const initSoftware = (function() {
 /**
- * software.js — Stack installer view (Apache, Nginx, PHP, MySQL, Redis, etc.)
+ * software.js — «البرامج والتحديثات»: رعد نفسه، إضافات Apache وPHP الأساسية، ومكوّنات السيرفر
  */
 
 const COMPONENTS = [
     { id: 'apache',    icon: 'server', name: 'Apache (httpd)',     desc: t('ويب سيرفر Apache مع mod_rewrite وmod_security') },
     { id: 'nginx',     icon: 'bolt', name: 'Nginx',              desc: t('Nginx كـ Reverse Proxy أو Edge Server') },
-    { id: 'php83',     icon: 'code', name: 'PHP 8.3 (EA4)',      desc: t('PHP 8.3 + OPcache + FPM عبر EasyApache 4') },
-    { id: 'php84',     icon: 'code', name: 'PHP 8.4 (EA4)',      desc: t('PHP 8.4 + OPcache + FPM عبر EasyApache 4') },
+    { id: 'php83',     icon: 'code', name: 'PHP 8.3 (EA4)',      desc: t('PHP {0} مع الإضافات الأساسية عبر EasyApache 4', '8.3') },
+    { id: 'php84',     icon: 'code', name: 'PHP 8.4 (EA4)',      desc: t('PHP {0} مع الإضافات الأساسية عبر EasyApache 4', '8.4') },
+    { id: 'php85',     icon: 'code', name: 'PHP 8.5 (EA4)',      desc: t('PHP {0} مع الإضافات الأساسية عبر EasyApache 4', '8.5') },
     { id: 'mysql',     icon: 'db', name: 'MariaDB / MySQL',   desc: t('قاعدة بيانات MariaDB أو MySQL مع InnoDB') },
     { id: 'redis',     icon: 'mem', name: 'Redis',              desc: t('كاش Object Cache وSession Storage عالي الأداء') },
     { id: 'modsec',    icon: 'shield', name: 'ModSecurity',        desc: t('جدار الحماية WAF — يبدأ بوضع التعلّم (تسجيل فقط)') },
@@ -5652,9 +5910,23 @@ const COMPONENTS = [
     // memcached / imagick / wpcli / composer أُزيلت: لا سكربتات لها في الـ backend (StackController يرفضها)
 ];
 
+let eaProfile = 'wordpress';
+let eaData = null;
+let eaSeq = 0;              // تبديل سريع بين البروفايلات: نتجاهل الاستجابة المتأخرة
+let eaPicked = new Set();   // اختيارات «مخصص»
+
 function initSoftware(container) {
     container.innerHTML = buildHTML();
+    eaProfile = 'wordpress';
+    eaPicked = new Set();
     document.getElementById('install-stack-btn').addEventListener('click', installSelected);
+    document.getElementById('sw-self').addEventListener('click', onSelfClick);
+    const ea = document.getElementById('sw-ea');
+    ea.addEventListener('click', onEaClick);
+    ea.addEventListener('change', onEaChange);
+    loadSelf(false);
+    loadEssentials();
+    loadStatus();
 }
 
 function buildHTML() {
@@ -5674,21 +5946,24 @@ function buildHTML() {
     `).join('');
 
     return `
-    <h2 class="section-title">${t('تثبيت البرامج')}
-        <span class="section-sub">${t('اختر المكونات التي تريد تثبيتها أو ترقيتها')}</span>
+    <h2 class="section-title">${t('البرامج والتحديثات')}
+        <span class="section-sub">${t('إصدار رعد، وإضافات Apache وPHP، ومكوّنات السيرفر')}</span>
     </h2>
+
+    <div class="card sw-gap" id="sw-self"><div class="sw-desc">${t('جارٍ التحميل…')}</div></div>
+    <div class="card sw-gap" id="sw-ea"><div class="sw-desc">${t('جارٍ التحميل…')}</div></div>
 
     <div class="card sw-gap">
         <div class="sw-head">
             <div>
-                <div class="card-title">${icon('box')}${t('اختر المكونات')}</div>
-                <div class="sw-desc">${t('الموديولات idempotent — آمن التثبيت أكثر من مرة')}</div>
+                <div class="card-title">${icon('box')}${t('مكوّنات السيرفر')}</div>
+                <div class="sw-desc">${t('اختر ما تريد تثبيته أو ترقيته. إعادة تثبيت الموجود آمنة')}</div>
             </div>
             <button class="btn btn-primary" id="install-stack-btn">${icon('download', 'ico-sm')}${t('تثبيت المحدد')}</button>
         </div>
     </div>
 
-    <div class="grid-2 sw-gap">${cards}</div>
+    <div class="grid-2 sw-gap sw-grid">${cards}</div>
 
     <!-- Output -->
     <div class="card" id="install-output-card" style="display:none">
@@ -5699,6 +5974,8 @@ function buildHTML() {
     <style>
     .sw-gap { margin-bottom:24px; }
     .sw-head { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px; }
+    .sw-actions { display:flex; flex-wrap:wrap; gap:8px; }
+    .sw-grid > .card { margin-top:0; }
     .sw-card { display:flex; align-items:flex-start; gap:14px; cursor:pointer; transition:border-color .15s ease; }
     .sw-card:hover { border-color:var(--accent-border); }
     .sw-card:has(.comp-check:checked) { border-color:var(--accent); box-shadow:0 0 0 1px var(--accent); }
@@ -5709,7 +5986,238 @@ function buildHTML() {
     .sw-status { margin-top:10px; }
     .sw-out-title { margin-bottom:12px; }
     .sw-out { margin:0; background:var(--code-bg); color:var(--code-text); padding:16px; border-radius:var(--r-md); font-size:12px; max-height:400px; overflow-y:auto; white-space:pre-wrap; direction:ltr; text-align:left; }
+    .sw-self { display:flex; align-items:center; gap:14px; }
+    .sw-self .sw-ico { background:var(--accent-soft, var(--bg-sunken)); color:var(--accent); }
+    .sw-self .sw-name { font-size:15px; display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+    .sw-note { margin-top:14px; }
+    .sw-profiles { display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:12px; margin:16px 0; }
+    .sw-profile { text-align:start; padding:12px 14px; border:1px solid var(--border); border-radius:var(--r-lg); background:var(--bg-card); color:var(--text-primary); cursor:pointer; font:inherit; }
+    .sw-profile:hover { border-color:var(--accent-border); }
+    .sw-profile[aria-pressed="true"] { border-color:var(--accent); box-shadow:0 0 0 1px var(--accent); }
+    .sw-profile b { display:block; font-size:13.5px; }
+    .sw-profile small { display:block; margin-top:2px; font-size:12px; color:var(--text-muted); }
+    .sw-table-wrap { overflow-x:auto; border:1px solid var(--border); border-radius:var(--r-lg); }
+    .sw-table { width:100%; border-collapse:collapse; font-size:13px; }
+    .sw-table th, .sw-table td { padding:8px 12px; border-bottom:1px solid var(--border); text-align:start; }
+    .sw-table tr:last-child td { border-bottom:0; }
+    .sw-table th { font-size:12px; font-weight:600; color:var(--text-muted); background:var(--bg-subtle); }
+    .sw-table .sw-c { text-align:center; white-space:nowrap; width:92px; }
+    .sw-table label { display:flex; align-items:center; gap:8px; cursor:pointer; }
+    .sw-ext { font-family:var(--font-mono, monospace); font-size:12.5px; white-space:nowrap; direction:ltr; unicode-bidi:isolate; }
+    .sw-why { color:var(--text-secondary); }
+    .sw-yes { color:var(--success); } .sw-add { color:var(--warning); font-weight:600; } .sw-na { color:var(--text-muted); }
+    .sw-sub { font-weight:600; font-size:13px; margin:18px 0 8px; }
+    .sw-foot { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px; margin-top:16px; }
+    @media (max-width: 720px) { .sw-profiles { grid-template-columns:minmax(0, 1fr); } .sw-table th, .sw-table td { padding:8px 6px; } .sw-table .sw-c { width:58px; } }
     </style>`;
+}
+
+function ltr(text) {
+    return `<span dir="ltr">${escapeHtml(text)}</span>`;
+}
+
+// ── رعد نفسه: الإصدار والتحديث وإعادة التثبيت والعودة ─────────────────────────
+async function loadSelf(refresh) {
+    let u;
+    try { u = await API.getUpdateInfo(refresh); } catch (err) { u = { error: err.message }; }
+    const box = document.getElementById('sw-self');
+    if (!box) return;
+    const badge = u.dev_build ? `<span class="status-badge status-warn">${t('نسخة تطوير')}</span>`
+        : u.update_available ? `<span class="status-badge status-info">${t('متاح: {0}', ltr(`v${u.latest}`))}</span>`
+        : u.latest ? `<span class="status-badge status-ok">${t('آخر إصدار')}</span>` : '';
+    const sub = u.error ? escapeHtml(u.error)
+        : t('التحديث وإعادة التثبيت يُبقيان إعداداتك، ويحفظ رعد نسخة من ملفاته قبلهما.');
+    const canInstall = !u.dev_build && !!u.latest;
+    const btns = [
+        canInstall && u.update_available ? `<button type="button" class="btn btn-primary" data-self="update">${icon('download', 'ico-sm')}${t('تحديث الآن')}</button>` : '',
+        canInstall && !u.update_available ? `<button type="button" class="btn btn-ghost" data-self="reinstall">${icon('refresh', 'ico-sm')}${t('إعادة التثبيت')}</button>` : '',
+        u.can_rollback ? `<button type="button" class="btn btn-ghost" data-self="rollback">${t('العودة للنسخة السابقة')}</button>` : '',
+        `<button type="button" class="btn btn-quiet" data-self="check">${t('فحص التحديثات')}</button>`,
+    ].join('');
+    const notes = [];
+    if (u.dev_build) {
+        notes.push(['warn', t('هذه نسخة تطوير فيها ما لم يُنشر بعد، وتحديثها من الموقع يمحوه.')]);
+    }
+    if (u.last && u.last.ok === false) {
+        notes.push(['error', t('آخر محاولة تحديث فشلت، وأعاد رعد ملفاته كما كانت. السجل: {0}', ltr('/opt/raad/data/self-update/last.log'))]);
+    }
+    box.innerHTML = `
+        <div class="sw-head">
+            <div class="sw-self">
+                <span class="sw-ico">${icon('bolt')}</span>
+                <div>
+                    <div class="sw-name">${t('رعد')} ${ltr(`v${u.current || '—'}`)} ${badge}</div>
+                    <div class="sw-desc">${sub}</div>
+                </div>
+            </div>
+            <div class="sw-actions">${btns}</div>
+        </div>
+        ${notes.map(([k, text]) => `<div class="callout ${k} sw-note">${icon(k === 'warn' ? 'info' : 'alert')}<div>${text}</div></div>`).join('')}`;
+}
+
+async function onSelfClick(e) {
+    const btn = e.target.closest('[data-self]');
+    if (!btn) return;
+    const action = btn.dataset.self;
+    if (action === 'check') {
+        btn.disabled = true;
+        await loadSelf(true);
+        showToast(t('اكتمل الفحص'), 'success');
+        return;
+    }
+    const [title, text] = {
+        update:    [t('تحديث رعد'), t('يُنزَّل الإصدار الجديد وتُفحص بصمته، ثم يُستبدل رعد وتبقى إعداداتك. قد تنقطع اللوحة ثواني، والمواقع لا تتأثر.')],
+        reinstall: [t('إعادة تثبيت رعد'), t('تُنزَّل ملفات رعد من جديد وتُستبدل الموجودة، وتبقى إعداداتك. يفيد إن تلف ملف أو عُدّل. قد تنقطع اللوحة ثواني.')],
+        rollback:  [t('العودة للنسخة السابقة'), t('تعود ملفات رعد كما كانت قبل آخر تحديث، وتبقى إعداداتك.')],
+    }[action];
+    if (!await showConfirm(title, text, { safe: action !== 'rollback' })) return;
+    btn.disabled = true;
+    try {
+        await runLiveJob({ title, maxPollErrors: 90 }, () => API.selfUpdate(action));
+        showToast(t('اكتمل. تُعاد الصفحة الآن…'), 'success');
+        setTimeout(() => window.location.reload(), 1800);
+    } catch (err) {
+        showToast(t('لم يكتمل: {0}', err.message), 'error');
+        loadSelf(false);
+    }
+}
+
+// ── الإضافات الأساسية ─────────────────────────────────────────────────────────
+async function loadEssentials() {
+    const seq = ++eaSeq;
+    let d;
+    try {
+        // «مخصص»: نطلب حالة كل القائمة ثم يختار المستخدم منها
+        const items = eaProfile === 'custom' && eaData?.catalog ? eaData.catalog.map(c => c.id) : [];
+        d = await API.getEssentials(eaProfile, items);
+    } catch (err) {
+        d = { available: false, reason: err.message };
+    }
+    if (seq !== eaSeq || !document.getElementById('sw-ea')) return;
+    eaData = { ...d, catalog: d.catalog || eaData?.catalog };
+    renderEssentials();
+}
+
+function stateCell(state) {
+    if (state === 'installed') return `<span class="sw-yes" title="${t('مثبّتة')}">${icon('check', 'ico-sm')}</span>`;
+    if (state === 'missing') return `<span class="sw-add">${t('ناقصة')}</span>`;
+    return `<span class="sw-na" title="${t('غير متاحة في مستودع cPanel لهذا الإصدار')}">—</span>`;
+}
+
+// الحزم التي سيثبّتها الزر الآن
+function eaToInstall() {
+    const d = eaData;
+    const php = (d.php || []).flatMap(v => v.items)
+        .filter(i => i.state === 'missing' && (eaProfile !== 'custom' || eaPicked.has(i.id)));
+    return [...(d.apache || []).filter(i => i.state === 'missing'), ...php];
+}
+
+function renderEssentials() {
+    const box = document.getElementById('sw-ea');
+    const d = eaData;
+    const head = `<div class="card-title">${icon('spark')}${t('الإضافات الأساسية لـ Apache وPHP')}</div>
+        <div class="sw-desc">${t('لا تعرف ما المهم في EasyApache؟ اختر نوع مواقعك ويعرض رعد الناقص وسبب أهميته.')}</div>`;
+    if (!d.available) {
+        box.innerHTML = `${head}<div class="callout warn sw-note">${icon('info')}<div>${escapeHtml(d.reason || t('تعذّر الفحص'))}</div></div>`;
+        return;
+    }
+    const custom = eaProfile === 'custom';
+    const profiles = Object.entries(d.profiles).map(([id, p]) => `
+        <button type="button" class="sw-profile" data-profile="${escapeHtml(id)}" aria-pressed="${id === eaProfile}">
+            <b>${escapeHtml(p.name)}</b><small>${escapeHtml(p.desc)}</small></button>`).join('');
+    const rows = (d.php[0]?.items || []).map((first, n) => {
+        const name = `<span class="sw-ext">${escapeHtml(first.id)}</span>`;
+        return `<tr>
+            <td>${custom ? `<label><input type="checkbox" data-ext="${escapeHtml(first.id)}" ${eaPicked.has(first.id) ? 'checked' : ''}>${name}</label>` : name}</td>
+            <td class="sw-why">${escapeHtml(first.why)}</td>
+            ${d.php.map(v => `<td class="sw-c">${stateCell(v.items[n].state)}</td>`).join('')}</tr>`;
+    }).join('');
+    const apache = d.apache.map(i => `<tr><td><span class="sw-ext">${escapeHtml(i.id)}</span></td>
+        <td class="sw-why">${escapeHtml(i.why)}</td><td class="sw-c">${stateCell(i.state)}</td></tr>`).join('');
+    const apacheMissing = d.apache.some(i => i.state === 'missing');
+
+    box.innerHTML = `${head}
+        <div class="sw-profiles" role="group" aria-label="${t('نوع المواقع')}">${profiles}</div>
+        ${d.php.length ? `<div class="sw-table-wrap"><table class="sw-table">
+            <thead><tr><th>${t('الإضافة')}</th><th>${t('ما فائدتها')}</th>${d.php.map(v => `<th class="sw-c">PHP ${escapeHtml(v.version)}</th>`).join('')}</tr></thead>
+            <tbody>${rows}</tbody></table></div>`
+        : `<div class="callout info">${icon('info')}<div>${t('لا يوجد إصدار PHP مثبّت من EasyApache 4. ثبّت واحدًا من المكوّنات في الأسفل.')}</div></div>`}
+        <details ${apacheMissing ? 'open' : ''}><summary class="sw-sub">${t('وحدات Apache')} (${d.apache.filter(i => i.state === 'installed').length}/${d.apache.length})</summary>
+            <div class="sw-table-wrap"><table class="sw-table"><tbody>${apache}</tbody></table></div></details>
+        <div class="sw-foot">
+            <div class="sw-desc" id="sw-ea-sum"></div>
+            <div class="sw-actions">
+                ${d.last ? `<button type="button" class="btn btn-ghost" data-ea="undo">${t('إزالة ما أضافه رعد ({0})', d.last.added.length)}</button>` : ''}
+                <button type="button" class="btn btn-primary" data-ea="apply"></button>
+            </div>
+        </div>`;
+    updateEaButton();
+}
+
+function updateEaButton() {
+    const n = eaToInstall().length;
+    const btn = document.querySelector('#sw-ea [data-ea="apply"]');
+    const sum = document.getElementById('sw-ea-sum');
+    if (!btn || !sum) return;
+    const nothingPicked = eaProfile === 'custom' && eaPicked.size === 0;
+    btn.disabled = n === 0 || nothingPicked;
+    btn.innerHTML = `${icon('download', 'ico-sm')}${n === 0 || nothingPicked ? t('تثبيت الناقص') : t('تثبيت الناقص ({0})', n)}`;
+    sum.textContent = nothingPicked ? t('اختر إضافة واحدة على الأقل')
+        : n === 0 ? t('كل الإضافات المختارة مثبّتة.')
+        : t('إضافة فقط: لا يحذف رعد شيئًا، ولا يغيّر إصدار PHP لأي موقع.');
+}
+
+function onEaChange(e) {
+    const ext = e.target.dataset?.ext;
+    if (!ext) return;
+    if (e.target.checked) eaPicked.add(ext); else eaPicked.delete(ext);
+    updateEaButton();
+}
+
+async function onEaClick(e) {
+    const p = e.target.closest('[data-profile]');
+    if (p) {
+        if (p.dataset.profile === eaProfile) return;
+        eaProfile = p.dataset.profile;
+        document.querySelectorAll('#sw-ea .sw-profile').forEach(b => b.setAttribute('aria-pressed', String(b === p)));
+        document.querySelector('#sw-ea [data-ea="apply"]').disabled = true;
+        await loadEssentials();
+        return;
+    }
+    const btn = e.target.closest('[data-ea]');
+    if (!btn) return;
+    const undo = btn.dataset.ea === 'undo';
+    const names = undo ? eaData.last.added : eaToInstall().map(i => i.pkg);
+    const ok = await showConfirm(
+        undo ? t('إزالة ما أضافه رعد') : t('تثبيت الإضافات الناقصة'),
+        undo
+            ? t('تُزال الحزم التي ثبّتها رعد من هذه البطاقة فقط، ويعيد cPanel تشغيل Apache مرة:\n{0}', names.join('\n'))
+            : t('ستُثبَّت هذه الحزم من مستودع cPanel، ويعيد cPanel تشغيل Apache مرة:\n{0}', names.join('\n')),
+        { safe: !undo }
+    );
+    if (!ok) return;
+    btn.disabled = true;
+    try {
+        await runLiveJob({ title: undo ? t('إزالة ما أضافه رعد') : t('تثبيت الإضافات الناقصة') }, () => API.essentialsAction(
+            undo ? { action: 'undo' } : { action: 'apply', profile: eaProfile, items: eaProfile === 'custom' ? [...eaPicked] : [] }));
+        showToast(undo ? t('أُزيلت الإضافات') : t('ثُبّتت الإضافات الناقصة'), 'success');
+    } catch (err) {
+        showToast(t('لم يكتمل: {0}', err.message), 'error');
+    }
+    loadEssentials();
+}
+
+// ── المكوّنات ─────────────────────────────────────────────────────────────────
+async function loadStatus() {
+    let s = null;
+    try { s = await API.getStackStatus(); } catch (_) { /* الشارة تقول «تعذّر الفحص» */ }
+    COMPONENTS.forEach(c => {
+        const el = document.getElementById(`status-${c.id}`);
+        if (!el) return;
+        const x = s?.available ? s.components?.[c.id] : null;
+        el.className = `status-badge sw-status ${x?.installed ? 'status-ok' : 'status-neutral'}`;
+        el.innerHTML = !x ? t('تعذّر الفحص') : x.installed ? t('مثبّت · {0}', ltr(x.version)) : t('غير مثبّت');
+    });
 }
 
 async function installSelected() {
@@ -5723,7 +6231,8 @@ async function installSelected() {
 
     const confirmed = await showConfirm(
         t('تثبيت المكونات'),
-        t('سيتم تثبيت/ترقية: {0}\nهذا قد يستغرق بضع دقائق.', checked.join(t('، ')))
+        t('سيتم تثبيت/ترقية: {0}\nهذا قد يستغرق بضع دقائق.', checked.join(t('، '))),
+        { safe: true }
     );
     if (!confirmed) return;
 
@@ -5744,6 +6253,9 @@ async function installSelected() {
         }, () => API.installStack(checked, { async: true }));
         outputEl.textContent = result?.output || t('اكتمل التثبيت');
         showToast(t('تم تثبيت المكونات بنجاح'), 'success');
+        document.querySelectorAll('.comp-check').forEach(el => { el.checked = false; });
+        loadStatus();
+        loadEssentials();
     } catch (err) {
         outputEl.textContent += t('\n❌ خطأ: {0}', err.message);
         showToast(t('فشل التثبيت: {0}', err.message), 'error');
@@ -6615,7 +7127,14 @@ function initChart() {
 
     // Range buttons
     document.querySelectorAll('.range-btn').forEach(btn => {
-        btn.addEventListener('click', () => loadHistory(btn.dataset.range));
+        btn.addEventListener('click', () => {
+            document.querySelectorAll('.range-btn').forEach(b => {
+                b.classList.toggle('btn-primary', b === btn);
+                b.classList.toggle('btn-ghost', b !== btn);
+                b.setAttribute('aria-pressed', String(b === btn));
+            });
+            loadHistory(btn.dataset.range);
+        });
     });
 
     document.getElementById('refresh-log-btn').addEventListener('click', loadChangeLog);
@@ -6839,9 +7358,9 @@ async function loadRecommendations() {
             container.innerHTML = `
                 <div class="card" style="text-align:center;padding:48px">
                     <div class="tn-ok">${icon('checkc')}</div>
-                    <div style="font-weight:700;font-size:16px">${t('الإعداد مُحسَّن!')}</div>
+                    <div style="font-weight:700;font-size:16px">${t('لا توصيات الآن')}</div>
                     <div style="color:var(--text-muted);margin-top:8px;font-size:13px">
-                        ${t('لا توجد توصيات حالياً. السيرفر يعمل بشكل مثالي.')}
+                        ${t('لم يجد التحليل الدوري ما يقترحه. لفحص كل الأجزاء افتح «حسّن كل شيء».')}
                     </div>
                 </div>`;
             return;
@@ -7124,7 +7643,8 @@ function updateSummary(data) {
     else if (pct >= 70) level = t('عالي');
     else if (pct >= 50) level = t('متوسط');
 
-    el('bp-level').textContent = level;
+    // «أقصى حماية» لفئات لا يطبّقها Nginx مُضلِّلة
+    el('bp-level').textContent = data.effective && data.effective.applied !== true ? t('غير مطبّقة') : level;
 }
 
 function bindMasterControls(container, categories) {

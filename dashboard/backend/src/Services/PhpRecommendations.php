@@ -106,6 +106,7 @@ final class PhpRecommendations
                 self::heavyProcesses($d, $recs);
                 self::slowlogOff($d, $top, $recs);
             }
+            self::cgiMode($d, $recs);
             self::eol($d, $recs);
             if (is_array($d['requests'] ?? null)) {
                 $hours = self::rateWindow($d, $notes);
@@ -638,6 +639,21 @@ final class PhpRecommendations
      * @param array<string, mixed> $d
      * @param array<int, array<string, mixed>> $recs
      */
+    private static function cgiMode(array $d, array &$recs): void
+    {
+        $c = $d['cgi'] ?? null;
+        if (!is_array($c)) {
+            return;
+        }
+        self::add($recs, 'php_cgi_mode', 'warning', $d['domain'], Lang::t('الموقع يشغّل PHP بنمط CGI البطيء'),
+            Lang::t('السيرفر مضبوط على {0}، لكن ملف ‎.htaccess لهذا الموقع ما زال فيه سطر التشغيل القديم. لذلك يبدأ كل طلب عملية PHP جديدة تقرأ ملفات الموقع من الصفر، ولا يفيده OPcache. يحدث هذا غالباً بعد نقل الموقع أو تغيير نوع التشغيل. الحل: خذ نسخة من ‎.htaccess، ثم من WHM » MultiPHP Manager اختر الموقع وطبّق عليه الإصدار نفسه ({1})، فيكتب cPanel السطر الصحيح ويعيد تحميل Apache مرة واحدة. بعدها تبقى عمليات PHP مفتوحة وتستهلك ذاكرة أكثر، فراقبها.',
+                $c['server_sapi'] === 'fcgi' ? 'fcgid' : 'LSAPI', $c['version']), [
+                'file'    => $c['file'],
+                'handler' => $c['handler'],
+                'command' => "whmapi1 php_set_vhost_versions version={$c['version']} vhost={$c['vhost']}",
+            ]);
+    }
+
     private static function eol(array $d, array &$recs): void
     {
         if (empty($d['eol']) || !is_string($d['php_version'] ?? null)) {

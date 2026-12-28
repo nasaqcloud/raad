@@ -9,7 +9,6 @@ set -uo pipefail
 RAAD_HOME="${RAAD_HOME:-/opt/raad}"
 M="$RAAD_HOME/modules"
 export RAAD_INSTALL_DIR="${RAAD_INSTALL_DIR:-$RAAD_HOME}"
-URL="${RAAD_DOWNLOAD_URL:-https://nasaqcloud.com/downloads/raad}"
 
 die() { echo "raad: $*" >&2; exit 1; }
 need_root() { [[ $EUID -eq 0 || -n "${RAAD_CLI_TEST:-}" ]] || die "يجب التشغيل بصلاحيات root"; }
@@ -61,6 +60,15 @@ usage() {
                                        تنفيذ الانتقال: نسخة احتياطية، تسليم، فحص، تراجع تلقائي
   raad migrate --restore <backup-dir>  العودة إلى ما كان قبل الانتقال
 
+  raad db setup                        الإعداد الأول لقاعدة البيانات: عرض القيم وأسبابها (لا تغيير)
+  raad db setup --yes                  تطبيقها بلا إعادة تشغيل (لا يُمَس مفتاح ضبطته بنفسك)
+  raad db reset                        إزالة ضبط رعد لقاعدة البيانات
+  raad db wp                           تقرير ووردبريس وقواعد المواقع (قراءة فقط)
+  raad db sample [10|20|60]            عدد الاستعلامات في كل طلب، من عيّنة قصيرة بالثواني
+  raad db watch                        المتابعة التلقائية: الوضع والتنبيهات وآخر تغيير
+  raad db watch off|alert|safe         إيقاف · تنبيه فقط (الافتراضي) · تطبيق الآمن
+  raad db watch undo                   إعادة آخر تغيير طبّقته المتابعة
+
   raad wp install|remove|status <domain>
                                        إضافة Raad Cache Helper لموقع ووردبريس (MU-plugin)
 
@@ -71,7 +79,16 @@ usage() {
   raad barq token <domain>             توكن يمسح كاش هذا الموقع وحده (لإضافة كاش نسق)
   raad barq rotate-token               توكن إدارة جديد: يُبطل القديم وكل توكنات المواقع
 
-  raad update                          تحديث رعد من المصدر الرسمي (مع فحص SHA-256)
+  raad php essentials [wordpress|store]
+                                       إضافات Apache وPHP الأساسية: عرض الناقص وسببه (لا تغيير)
+  raad php essentials custom <ext>...  إضافات تختارها بنفسك
+  raad php essentials ... --yes        تثبيت الناقص (إضافة فقط، لا حذف)
+  raad php essentials --undo           إزالة ما أضافه رعد فقط
+
+  raad update                          تحديث رعد من المصدر الرسمي (فحص SHA-256 ونسخة احتياطية قبله)
+  raad update --check                  هل يوجد إصدار أحدث؟ (لا تغيير)
+  raad update --rollback               العودة إلى نسخة رعد التي قبل آخر تحديث
+  raad reinstall                       إعادة تثبيت رعد: يصلح ملفاته ويُبقي إعداداتك
   raad uninstall [--dry-run]           إزالة رعد وإعادة السيرفر كما كان
   raad version
 EOF
@@ -121,6 +138,20 @@ cmd_doctor() {
         if nginx -t >/dev/null 2>&1; then ok "nginx -t سليم"; else warn "nginx -t يفشل: $(nginx -t 2>&1 | tail -1)"; fi
     elif [[ "$pattern" == nginx_* ]]; then
         warn "النمط ${pattern} لكن nginx غير مثبّت"
+    fi
+    # مواقع بقيت على CGI والسيرفر على fcgid/LSAPI (قراءة فقط). ملفات المواقع لا يقرؤها إلا root،
+    # فبلا صلاحيته لا نقول «سليم»
+    if [[ $EUID -eq 0 && -f /etc/cpanel/ea4/php.conf && -f "$M/php_manager/cgi_sites.php" ]]; then
+        local cgi d
+        if cgi=$("$(php_bin)" "$M/php_manager/cgi_sites.php" 2>/dev/null); then
+            if [[ -z "$cgi" ]]; then
+                ok "لا موقع يعمل بنمط CGI البطيء"
+            else
+                while read -r d; do
+                    warn "${d%% *}: يشغّل PHP بنمط CGI البطيء. خذ نسخة من .htaccess ثم: ${d#* }"
+                done <<<"$cgi"
+            fi
+        fi
     fi
     if [[ -d /var/spool/raad-purge ]]; then
         local q
@@ -205,15 +236,54 @@ cmd_migrate() {
     fi
 }
 
-cmd_update() {
+db_wp_report() {
+    local p
+    for p in /usr/local/cpanel/3rdparty/bin/php "$(command -v php 2>/dev/null || true)"; do
+        [[ -n "$p" && -x "$p" ]] && { "$p" "$RAAD_HOME/modules/db_tuner/db_wp_report.php"; return; }
+    done
+    die "لم يُعثر على PHP"
+}
+
+cmd_db() {
+    case "$*" in
+        "setup")       need_root; run db_tuner/db_first_setup.sh plan ;;
+        "setup --yes") need_root; run db_tuner/db_first_setup.sh apply ;;
+        "reset")       need_root; run db_tuner/db_tune.sh --reset 2> >(grep -v '^@@RAAD_' >&2) ;;
+        "wp")          need_root; db_wp_report ;;
+        "sample")      need_root; run db_tuner/db_sample.sh 20 ;;
+        "sample 10"|"sample 20"|"sample 60") need_root; run db_tuner/db_sample.sh "$2" ;;
+        "watch")       need_root; run db_tuner/db_watch.sh status ;;
+        "watch off"|"watch alert"|"watch safe"|"watch undo") need_root; run db_tuner/db_watch.sh "$2" ;;
+        *)             die "الاستخدام: raad db setup [--yes] | raad db reset | raad db wp | raad db sample [10|20|60] | raad db watch [off|alert|safe|undo]" ;;
+    esac
+}
+
+cmd_php() {
+    [[ "${1:-}" == essentials ]] || die "الاستخدام: raad php essentials [wordpress|store|custom <ext>...] [--yes|--undo]"
+    shift
     need_root
-    command -v curl >/dev/null 2>&1 || die "curl غير مثبّت"
-    local tmp
-    tmp=$(mktemp)
-    curl -fsSL --retry 3 -o "$tmp" "${URL}/raad.sh" || { rm -f "$tmp"; die "تعذّر تنزيل ${URL}/raad.sh"; }
-    bash "$tmp" "$@"; local rc=$?
-    rm -f "$tmp"
-    return $rc
+    local mode=plan args=() a
+    for a in "$@"; do
+        case "$a" in
+            --yes|-y) mode=apply ;;
+            --undo)   mode=undo ;;
+            -*)       die "خيار غير معروف: $a" ;;
+            *)        args+=("$a") ;;
+        esac
+    done
+    [[ "$mode" != undo ]] || args=()
+    run php_manager/ea_essentials.sh "$mode" ${args[@]+"${args[@]}"}
+}
+
+cmd_update() { # <update|reinstall> [خيارات]
+    need_root
+    local s="$M/maintenance/self_update.sh" action="$1"; shift
+    [[ -f "$s" ]] || die "غير موجود: $s (هل رعد مثبّت؟)"
+    case "${1:-}" in
+        --check|--rollback) action="${1#--}"; shift ;;
+    esac
+    # exec: التحديث يستبدل هذا الملف، فلا يبقى bash يقرأ منه
+    exec bash "$s" "$action" "$@"
 }
 
 CMD="${1:-help}"
@@ -227,11 +297,14 @@ case "$CMD" in
     purge)     cmd_purge "$@" ;;
     cache)     cmd_cache "$@" ;;
     migrate)   cmd_migrate "$@" ;;
+    db)        cmd_db "$@" ;;
     barq)      [[ $# -ge 1 ]] || die "الاستخدام: raad barq install|remove|status|token|rotate-token"
                [[ "$1" == status ]] || need_root
                run cache_manager/barq_addon.sh "$@" ;;
     wp)        need_root; [[ $# -eq 2 ]] || die "الاستخدام: raad wp install|remove|status <domain>"; run cache_manager/wp_helper.sh "$@" ;;
-    update)    cmd_update "$@" ;;
+    php)       cmd_php "$@" ;;
+    update)    cmd_update update "$@" ;;
+    reinstall) cmd_update reinstall "$@" ;;
     uninstall) need_root; [[ -f "$RAAD_HOME/uninstall.sh" ]] || die "uninstall.sh غير موجود"; bash "$RAAD_HOME/uninstall.sh" "$@" ;;
     version|--version|-v) cat "$RAAD_HOME/VERSION" 2>/dev/null || echo unknown ;;
     help|--help|-h) usage ;;

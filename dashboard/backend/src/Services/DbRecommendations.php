@@ -43,6 +43,15 @@ final class DbRecommendations
     public const POOL_READS_PER_HOUR = 100.0;
     /** أصغر زيادة تستحق التطبيق (بايت) */
     public const POOL_MIN_STEP      = 67108864;      // 64 MB
+    /** صفحات قُرئت من القرص ÷ سعة الـ pool: فوق هذا فالبيانات تُطرد وتُعاد قراءتها، مهما كانت نسبة الإصابة */
+    public const POOL_CHURN_FACTOR  = 3.0;
+    /** ومع الطرد: قراءة في الثانية تكفي ليكون الرفع مفيداً */
+    public const POOL_CHURN_READS_PER_HOUR = 3600.0;
+    /** نصيب الـ pool من الذاكرة المتبقية في خطوة واحدة */
+    public const POOL_FREE_SHARE    = 0.5;
+    /** ربع الصفحات فارغ (و128 MB على الأقل): لا شيء يُطرد، فالقراءات السابقة من قبل الرفع أو من الإحماء */
+    public const POOL_ROOMY_SHARE   = 0.25;
+    public const POOL_ROOMY_BYTES   = 134217728;
     /** لا معنى لتجاوز حجم بيانات InnoDB نفسها (× هذا المعامل) */
     public const POOL_DATA_FACTOR   = 1.10;
 
@@ -99,6 +108,7 @@ final class DbRecommendations
         self::flushLogAtTrxCommit($diag, $h, $recs);
         self::logFileSize($diag, $h, $recs);
         self::tableOpenCache($diag, $h, $recs);
+        DbWpRules::evaluate($diag, $recs);
         DbAudit::evaluate($diag, $recs);
 
         usort($recs, static fn (array $a, array $b): int =>
@@ -217,7 +227,10 @@ final class DbRecommendations
         $b   = is_array($diag['budget'] ?? null) ? $diag['budget'] : [];
         $cur = $diag['health']['buffer_pool']['size_bytes'] ?? null;
         $free = (float) ($b['free_mb'] ?? 0);
-        $cap  = is_int($cur) ? $cur + (int) round(max(0.0, $free) * 1048576) : null;
+        // الأصغر من المتبقي في أسوأ حالة ومن المتاح الآن، ونصفه فقط: الميزانية تقدير، والباقي هامش
+        $avail = is_numeric($b['mem_available_mb'] ?? null) ? (float) $b['mem_available_mb'] : $free;
+        $room  = max(0.0, min($free, $avail)) * self::POOL_FREE_SHARE;
+        $cap  = is_int($cur) ? $cur + (int) round($room * 1048576) : null;
         $limited = 'budget';
         $dataBytes = null;
         foreach (is_array($diag['storage']['engines'] ?? null) ? $diag['storage']['engines'] : [] as $e) {
@@ -258,34 +271,57 @@ final class DbRecommendations
             'full'          => $full,
         ];
 
-        // (أ) لا ترفع: الإصابة ممتازة والـ pool غير ممتلئ
-        if ($hit >= self::POOL_HIT_EXCELLENT && $full === false) {
+        // نسبة الإصابة وحدها تخدع: 99.94% من مليارات الطلبات قد تعني عشرات الآلاف من قراءات القرص كل
+        // ساعة. وInnoDB يُبقي صفحات حرة عمداً، فـ «غير ممتلئ» لا تعني أن البيانات تسع. الدليل القاطع:
+        // قُرئ من القرص أضعاف سعة الـ pool ← الصفحات تُطرد ثم تُقرأ من جديد.
+        $readsPerHour = is_numeric($bp['reads_per_hour'] ?? null) ? (float) $bp['reads_per_hour'] : 0.0;
+        $pages = is_numeric($bp['pages_total'] ?? null) ? (float) $bp['pages_total'] : 0.0;
+        $reads = is_numeric($bp['disk_reads'] ?? null) ? (float) $bp['disk_reads'] : 0.0;
+        // العدّادات متوسط منذ الإقلاع: بعد رفع الـ pool حيّاً تبقى قراءات الحجم القديم فيها أياماً
+        $freePages = is_numeric($bp['pages_free'] ?? null) ? (float) $bp['pages_free'] : 0.0;
+        $roomy = $pages > 0 && $freePages >= $pages * self::POOL_ROOMY_SHARE
+            && $freePages * (float) ($bp['page_size'] ?? 16384) >= self::POOL_ROOMY_BYTES;
+        $churn = !$roomy && $pages > 0 && $reads >= $pages * self::POOL_CHURN_FACTOR && $readsPerHour >= self::POOL_CHURN_READS_PER_HOUR;
+        $ev['churn'] = $churn;
+
+        // (أ) لا ترفع: الإصابة ممتازة والـ pool غير ممتلئ ولا يُعاد تدوير صفحاته
+        if ($hit >= self::POOL_HIT_EXCELLENT && $full === false && !$churn) {
             $days = is_numeric($d['health']['rates']['uptime_days'] ?? null) ? (float) $d['health']['rates']['uptime_days'] : null;
             $detail = Lang::t('نسبة إصابة الـ buffer pool {0}% — {1} قراءة قرص فقط مقابل {2} طلب{3}، والمستخدم منه فعلاً {4} من {5} ({6}%). رفع innodb_buffer_pool_size هنا يسحب ذاكرة من PHP-FPM مقابل صفر مكسب: البيانات الساخنة كلها في الذاكرة أصلاً والـ pool لم يمتلئ بعد. أي أداة تقترح رقماً من حجم الذاكرة وحدها (نسبة مئوية من RAM) تخطئ هنا.', self::pct($hit), (is_numeric($bp['disk_reads'] ?? null) ? (int) $bp['disk_reads'] : Lang::t('؟')), (is_numeric($bp['read_requests'] ?? null) ? number_format((int) $bp['read_requests']) : Lang::t('؟')), ($days !== null ? Lang::t(' خلال {0} يوم', $days) : ''), ($ev['used_h'] ?? Lang::t('؟')), DbDiagnostics::humanBytes($size), $usedPct);
             self::add($recs, 'buffer_pool', 'ok', Lang::t('innodb_buffer_pool_size مناسب — لا ترفعه'), $detail, $ev, [], 'no_change');
             return;
         }
 
-        // (ب) ارفع: الإصابة منخفضة، أو ممتلئ والقراءات تتصاعد
-        $readsPerHour = is_numeric($bp['reads_per_hour'] ?? null) ? (float) $bp['reads_per_hour'] : 0.0;
-        $shouldRaise = $hit < self::POOL_HIT_LOW || ($full === true && $readsPerHour >= self::POOL_READS_PER_HOUR);
+        // (ب) ارفع: الإصابة منخفضة، أو الصفحات تُطرد وتُعاد، أو ممتلئ والقراءات تتصاعد
+        $shouldRaise = !$roomy && ($hit < self::POOL_HIT_LOW || $churn || ($full === true && $readsPerHour >= self::POOL_READS_PER_HOUR));
         if (!$shouldRaise) {
             return;
         }
         $cap = self::bufferPoolCap($d);
         $capBytes = $cap['cap_bytes'];
+        if ($capBytes !== null && $cap['limited_by'] === 'data_size' && $capBytes - $size < self::POOL_MIN_STEP) {
+            return;   // الـ pool يسع بيانات InnoDB كلها: لا مكسب من الرفع، والذاكرة ليست السبب
+        }
         if ($capBytes === null || $capBytes - $size < self::POOL_MIN_STEP) {
-            $detail = Lang::t('نسبة الإصابة {0}% والـ pool {1}، لكن ميزانية الذاكرة لا تسمح بالرفع: المتبقي {2} MB بعد PHP-FPM وApache وnginx وMariaDB. الحل هنا ليس ذاكرة أكثر لقاعدة البيانات بل تقليل ما يستهلكه غيرها أولاً (أو ذاكرة أكبر للسيرفر).', self::pct($hit), ($full ? Lang::t('ممتلئ') : Lang::t('غير ممتلئ')), $cap['free_mb']);
+            $detail = Lang::t('نسبة الإصابة {0}% والـ pool {1}، لكن ميزانية الذاكرة لا تسمح بالرفع: المتبقي {2} MB بعد PHP وApache وnginx وMariaDB وبقية الخدمات. الحل هنا ليس ذاكرة أكثر لقاعدة البيانات بل تقليل ما يستهلكه غيرها أولاً (أو ذاكرة أكبر للسيرفر).', self::pct($hit), ($full ? Lang::t('ممتلئ') : Lang::t('غير ممتلئ')), $cap['free_mb']);
             self::add($recs, 'buffer_pool', 'warning', Lang::t('innodb_buffer_pool_size صغير لكن لا ذاكرة متاحة'), $detail,
                 $ev + ['budget_free_mb' => $cap['free_mb'], 'cap' => $capBytes], [], 'blocked');
             return;
         }
         $suggested = (int) (intdiv($capBytes, self::POOL_MIN_STEP) * self::POOL_MIN_STEP);
-        $detail = Lang::t('نسبة الإصابة {0}% ({1} قراءة قرص{2}){3} — هنا الرفع مبرَّر فعلاً. الحدّ ليس نسبة من الذاكرة بل ما تسمح به الميزانية: المتبقي {4} MB بعد أسوأ حالة PHP-FPM وApache وnginx واتصالات MariaDB{5} → {6}. هذه القيمة ثابتة (تتطلب إعادة تشغيل MariaDB).', self::pct($hit), (is_numeric($bp['disk_reads'] ?? null) ? number_format((int) $bp['disk_reads']) : Lang::t('؟')), ($readsPerHour > 0 ? Lang::t('، {0}/ساعة', $readsPerHour) : ''), ($full ? Lang::t(' والـ pool ممتلئ ({0}% من صفحاته مشغولة)', $usedPct) : ''), $cap['free_mb'], ($cap['limited_by'] === 'data_size' ? Lang::t('، والسقف الأعلى هو حجم بيانات InnoDB نفسها (لا معنى لتجاوزه)') : ''), DbDiagnostics::humanBytes($suggested));
+        $detail = Lang::t('نسبة الإصابة {0}% ({1} قراءة قرص{2}){3} — هنا الرفع مبرَّر فعلاً. الحدّ ليس نسبة من الذاكرة بل ما تسمح به الميزانية: المتبقي {4} MB بعد أسوأ حالة PHP وApache وnginx وMariaDB وبقية الخدمات، ونصفه على الأكثر في خطوة واحدة{5} → {6}.{7}', self::pct($hit), (is_numeric($bp['disk_reads'] ?? null) ? number_format((int) $bp['disk_reads']) : Lang::t('؟')), ($readsPerHour > 0 ? Lang::t('، {0}/ساعة', $readsPerHour) : ''), ($full ? Lang::t(' والـ pool ممتلئ ({0}% من صفحاته مشغولة)', $usedPct)
+            : ($churn ? Lang::t(' والبيانات تُطرد من الـ pool وتُعاد قراءتها (قُرئ من القرص {0} ضعف سعته)', round($reads / $pages)) : '')), $cap['free_mb'], ($cap['limited_by'] === 'data_size' ? Lang::t('، والسقف الأعلى هو حجم بيانات InnoDB نفسها (لا معنى لتجاوزه)') : ''), DbDiagnostics::humanBytes($suggested), self::restartNote($d, 'innodb_buffer_pool_size'));
         self::add($recs, 'buffer_pool', 'warning', Lang::t('ارفع innodb_buffer_pool_size إلى {0}', DbDiagnostics::humanBytes($suggested)), $detail,
             $ev + ['budget_free_mb' => $cap['free_mb'], 'cap' => $capBytes, 'limited_by' => $cap['limited_by'],
                    'suggested' => $suggested, 'suggested_h' => DbDiagnostics::humanBytes($suggested)],
             ['innodb_buffer_pool_size' => DbTuning::canonicalSize($suggested)], 'raise');
+    }
+
+    /** تنبيه إعادة التشغيل حيث يلزم فقط: إصدارات حديثة تغيّر القيمة حيّة */
+    private static function restartNote(array $d, string $key): string
+    {
+        return DbTuning::isDynamic($key, is_array($d['server'] ?? null) ? $d['server'] : [])
+            ? Lang::t(' يُطبَّق فوراً بلا إعادة تشغيل.') : Lang::t(' تغييره يتطلب إعادة تشغيل MariaDB.');
     }
 
     private static function pct(float $v): string
@@ -462,7 +498,7 @@ final class DbRecommendations
         }
         $recycles = round((float) $perHour / $size, 1);
         $target = (int) (ceil((float) $perHour / 67108864) * 67108864);
-        $detail = Lang::t('InnoDB يكتب {0} في السجل كل ساعة بينما حجم السجل {1} — أي أنه يُعاد استخدامه {2} مرة في الساعة. كلما دار السجل أسرع أُجبر InnoDB على دفع صفحات متّسخة إلى القرص قبل أوانها (checkpoint قسري)، فتظهر موجات بطء قصيرة تحت الكتابة. حجم أكبر ({3}) يوسّع النافذة. الثمن: زمن استرداد أطول قليلاً بعد انهيار، وتغييره يتطلب إعادة تشغيل MariaDB.', DbDiagnostics::humanBytes((int) round((float) $perHour)), DbDiagnostics::humanBytes($size), $recycles, DbDiagnostics::humanBytes($target));
+        $detail = Lang::t('InnoDB يكتب {0} في السجل كل ساعة بينما حجم السجل {1} — أي أنه يُعاد استخدامه {2} مرة في الساعة. كلما دار السجل أسرع أُجبر InnoDB على دفع صفحات متّسخة إلى القرص قبل أوانها (checkpoint قسري)، فتظهر موجات بطء قصيرة تحت الكتابة. حجم أكبر ({3}) يوسّع النافذة. الثمن: زمن استرداد أطول قليلاً بعد انهيار.{4}', DbDiagnostics::humanBytes((int) round((float) $perHour)), DbDiagnostics::humanBytes($size), $recycles, DbDiagnostics::humanBytes($target), self::restartNote($d, 'innodb_log_file_size'));
         self::add($recs, 'innodb_log_file_size', 'info', Lang::t('innodb_log_file_size صغير مقابل حجم الكتابة'), $detail, [
             'innodb_log_file_size'   => $size,
             'innodb_log_file_size_h' => DbDiagnostics::humanBytes($size),

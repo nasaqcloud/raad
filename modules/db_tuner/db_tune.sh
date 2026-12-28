@@ -11,7 +11,7 @@
 #  استعلامات مهجور وضار — بينما يترك 128 MB من key_buffer_size بلا أي عمل. لا بروفايلات هنا.
 #
 #  المفاتيح المسموحة ومداها (يجب أن تطابق DbTuning::KEYS):
-#    innodb_buffer_pool_size        32M–64G     (ثابت — يلزم إعادة تشغيل)
+#    innodb_buffer_pool_size        32M–64G     (بحسب الإصدار: حيّ أو ثابت)
 #    key_buffer_size                0–16G       (حيّ)
 #    max_connections                10–10000    (حيّ)
 #    tmp_table_size                 1M–4G       (حيّ)
@@ -19,7 +19,7 @@
 #    slow_query_log                 ON|OFF      (حيّ)
 #    long_query_time                0–3600      (حيّ)
 #    slow_query_log_file            /مسار.log   (حيّ)
-#    innodb_log_file_size           4M–16G      (ثابت)
+#    innodb_log_file_size           4M–16G      (بحسب الإصدار: حيّ أو ثابت)
 #    innodb_flush_log_at_trx_commit 0|1|2       (حيّ)
 #    query_cache_size               0–1G        (حيّ)
 #    query_cache_type               ON|OFF|DEMAND (ثابت)
@@ -28,7 +28,8 @@
 #
 #  التدفق: تحقق صارم → نسخ احتياطية للملفين (@@RAAD_BACKUP@@) → ضمان !includedir →
 #  كتابة /etc/my.cnf.d/zz-raad-mysql.cnf (مع حفظ المفاتيح غير المُدارة) → فحص نحوي →
-#  تطبيق حيّ بـ SET GLOBAL لما يقبله → الثابت يُذكر كـ «يتطلب إعادة تشغيل» ولا يُعاد التشغيل
+#  ضمان أن ملف Raad يسود على ما يُقرأ بعده في my.cnf (cPanel) →
+#  تطبيق حيّ بـ SET GLOBAL لما يقبله → تدوير سجل البطء إن شُغِّل → الثابت يُذكر كـ «يتطلب إعادة تشغيل» ولا يُعاد التشغيل
 #  تلقائياً أبداً. مع --restart فقط: إعادة تشغيل + انتظار عودة الخدمة، وإن لم تعد → استعادة
 #  الملفين + إعادة تشغيل ثانية.
 #
@@ -100,6 +101,7 @@ mc_ensure_includedir || { mc_bad "تعذّر ضمان !includedir"; mc_restore_a
 
 if [[ $RESET -eq 1 ]]; then
     mc_say "حذف ملف Raad وإعادة كل المفاتيح المُدارة إلى ما قبل Raad"
+    mc_remove_include || { mc_bad "تعذّر تعديل ${MC_MY_CNF}"; mc_restore_all; exit 1; }
     rm -f "$MC_RAAD_CNF"
 else
     for k in $(mc_keys); do
@@ -109,6 +111,11 @@ else
     mc_write SET || { mc_bad "فشلت كتابة ${MC_RAAD_CNF}"; mc_restore_all; exit 1; }
     if ! mc_validate; then
         mc_bad "أُعيد كل شيء كما كان (بلا لمس الخادم الحي)"
+        mc_restore_all
+        exit 1
+    fi
+    if ! mc_ensure_wins; then
+        mc_bad "الضبط سيضيع بعد إعادة التشغيل — أُعيد كل شيء كما كان (بلا لمس الخادم الحي)"
         mc_restore_all
         exit 1
     fi
@@ -147,7 +154,16 @@ if [[ $RESTART -eq 1 ]]; then
             mc_bad "الخادم لم يعد حتى بالإعداد السابق — تدخّل يدوي مطلوب فوراً (journalctl -u ${SVC})"
         fi
         exit 1
+    elif [[ $RESET -eq 0 ]]; then
+        mc_report_live SET || true
     fi
+fi
+
+# ── سجل الاستعلامات البطيئة لا يعمل بلا تدوير ─────────────────────────────
+if [[ $RESET -eq 1 || "${SET[slow_query_log]:-}" == OFF ]]; then
+    mc_slowlog_rotate_off || true
+elif [[ -n "$SVC" && ( "${SET[slow_query_log]:-}" == ON || ( -n "${SET[slow_query_log_file]+x}" && -f "$MC_SLOW_ROTATE" ) ) ]]; then
+    mc_slowlog_rotate_on || true
 fi
 
 echo ""

@@ -83,7 +83,7 @@ Object.assign(PD_EVIDENCE, {
     avg_req_cpu_pct: t('معالج الطلب %'), max_children_reached: t('بلوغ الحد منذ البدء'), listen_queue: t('الطابور الآن'), max_listen_queue: t('أقصى طابور'),
     estimated_per_hour: t('ولادات/ساعة (من الأعمار)'), age_n: t('عمليات حية'), age_avg_s: t('متوسط العمر (ث)'), age_median_s: t('وسيط العمر (ث)'),
     age_min_s: t('أصغر عمر (ث)'), max_spare_servers: 'max_spare_servers', suggested_max_spare: t('max_spare المقترح'), suggested_start: t('start/min_spare المقترح'),
-    log_per_hour: t('من السجل/ساعة'),
+    log_per_hour: t('من السجل/ساعة'), file: t('الملف'), handler: t('السطر الحالي'), command: t('الأمر المكافئ'),
     measured: t('مقيس'), hit_rate_pct: t('معدّل الإصابة %'), num_cached_scripts: t('ملفات مخزَّنة'), scripts_pct: t('من السعة %'),
     memory_used_mb: t('ذاكرة مستخدمة MB'), memory_free_mb: t('ذاكرة حرّة MB'), wasted_pct: t('مهدور %'), wasted_mb: t('مهدور MB'),
     total_mb: t('إجمالي MB'), oom_restarts: t('إعادات تشغيل لنفاد الذاكرة'), verdict: t('الحكم'), measured_at: t('وقت القياس'),
@@ -610,6 +610,7 @@ function rowHtml(d, i) {
         : fpmOff
             ? `<span class="pd-badge warning" data-k="fpm-off" title="${escapeHtml(d.fpm_disabled_note || '')}">${t('PHP-FPM مُعطَّل')}</span>`
             : `<span class="pd-muted">${t('ليس PHP-FPM')}</span>`;
+    const cgi = d.cgi ? ` <span class="pd-badge warning" title="${escapeHtml(d.cgi.file)}">${t('CGI بطيء')}</span>` : '';
     const perHour = Number(d.churn?.per_hour) || 0;
     const ageBased = pdChurnFromAges(d.churn);
     const churnBadge = (d.churn?.warming_up
@@ -641,7 +642,7 @@ function rowHtml(d, i) {
         <td><span class="pd-caret">${open ? '▾' : '▸'}</span><span class="pd-dom pd-mono">${escapeHtml(d.domain)}</span>${d.is_wordpress ? '<span class="pd-badge wp">WP</span>' : ''}
             <div class="pd-sub">${escapeHtml(d.user || '')} · ${escapeHtml(PD_TYPES[d.type] || d.type || '')}${escapeHtml(alias)}</div></td>
         <td>${php}</td>
-        <td>${pm}</td>
+        <td>${pm}${cgi}</td>
         <td>${procs}</td>
         <td>${mem}</td>
         <td>${cpu}</td>

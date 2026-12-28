@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Raad\Services;
 
 /**
- * UpdateCheck — هل يوجد إصدار أحدث من رعد؟ (قراءة فقط، لا يثبّت شيئًا)
+ * UpdateCheck — هل يوجد إصدار أحدث من رعد؟ (قراءة فقط — التثبيت في modules/maintenance/self_update.sh)
  *
  * يقرأ ملف VERSION المنشور بجانب الحزمة (package.sh يرفعه مع raad-latest.tar.gz)،
  * ويحفظ النتيجة 12 ساعة في data/update_check.json كي لا تتصل كل زيارة للوحة بالشبكة.
@@ -66,12 +66,17 @@ final class UpdateCheck
         }
 
         $latest = $cached['latest'] ?? null;
+        $last   = json_decode((string) @file_get_contents($dir . '/data/self_update.json'), true);
         return [
+            'dev_build'        => is_file($dir . '/data/dev_build'),
+            'can_rollback'     => (glob($dir . '/backups/self/raad-*.tar.gz') ?: []) !== [],
+            'last'             => is_array($last) ? $last : null,
             'current'          => $current,
             'latest'           => $latest,
             'update_available' => $current !== null && $latest !== null && version_compare($latest, $current, '>'),
             'checked_at'       => date('c', (int) $cached['checked_at']),
             'error'            => $cached['error'] ?? null,
+            // يعمل من أي إصدار مثبّت، حتى ما قبل «raad update»
             'command'          => 'curl -sSL ' . $url . '/raad.sh | bash',
         ];
     }

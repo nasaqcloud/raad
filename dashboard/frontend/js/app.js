@@ -50,7 +50,7 @@ const VIEW_TITLES = {
     tuning:     t('الضبط الذكي'),
     maint:      t('الصيانة'),
     optimize:   t('حسّن كل شيء'),
-    software:   t('البرامج'),
+    software:   t('البرامج والتحديثات'),
 };
 
 let currentView = null;
@@ -126,11 +126,15 @@ export function showToast(message, type = 'info', duration = 4000) {
 }
 
 // ── Confirm Dialog ─────────────────────────────────────────────────────────
-export function showConfirm(title, body) {
+/** safe: عملية لا تحذف ولا تقطع شيئًا — زر التأكيد أزرق بدل الأحمر */
+export function showConfirm(title, body, { safe = false } = {}) {
     return new Promise(resolve => {
         const overlay = document.getElementById('confirm-overlay');
         document.getElementById('confirm-title').textContent = title;
         document.getElementById('confirm-body').textContent  = body;
+        const ok = document.getElementById('confirm-ok');
+        ok.classList.toggle('btn-danger', !safe);
+        ok.classList.toggle('btn-primary', safe);
         overlay.style.display = 'flex';
 
         const onOk     = () => { cleanup(); resolve(true); };

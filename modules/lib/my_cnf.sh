@@ -6,11 +6,11 @@
 #      source "$(dirname "$0")/../lib/my_cnf.sh"
 #
 #  المبدأ: هذه قاعدة بيانات إنتاج — لا إعادة تشغيل ضمنية أبداً.
-#    mc_locate → mc_backup_all → mc_write → mc_validate → mc_apply_dynamic
+#    mc_locate → mc_backup_all → mc_write → mc_validate → mc_ensure_wins → mc_apply_dynamic
 #    (وإعادة التشغيل فقط بطلب صريح: mc_restart_verified، وأي فشل → mc_restore_all)
 #
 #  المتغيّرات التي تُحدَّد: MC_MY_CNF MC_RAAD_CNF MC_MY_BAK MC_RAAD_BAK MC_RAAD_CREATED
-#                        MC_SERVICE MC_DYNAMIC_APPLIED MC_DYNAMIC_FAILED MC_STATIC_PENDING
+#                        MC_SERVICE MC_DYNAMIC_APPLIED MC_DYNAMIC_FAILED MC_STATIC_PENDING MC_OVERRIDDEN
 # ══════════════════════════════════════════════════════════════════════════════
 
 # shellcheck disable=SC2034
@@ -24,10 +24,21 @@ MC_MYSQL_BIN="${RAAD_MYSQL_BIN:-mysql}"
 MC_MYSQLD_BIN="${RAAD_MYSQLD_BIN:-mysqld}"
 MC_SYSTEMCTL="${RAAD_SYSTEMCTL:-systemctl}"
 MC_RESTART_TIMEOUT="${RAAD_MYSQL_RESTART_TIMEOUT:-90}"
+MC_LOGROTATE_D="${RAAD_LOGROTATE_D:-/etc/logrotate.d}"
+MC_SLOW_ROTATE="${MC_LOGROTATE_D}/raad-mysql-slow"
 MC_TAG="${MC_TAG:-my_cnf}"
 
 MC_MY_BAK=""; MC_RAAD_BAK=""; MC_RAAD_CREATED=0; MC_SERVICE=""
-MC_DYNAMIC_APPLIED=(); MC_DYNAMIC_FAILED=(); MC_STATIC_PENDING=()
+MC_DYNAMIC_APPLIED=(); MC_DYNAMIC_FAILED=(); MC_STATIC_PENDING=(); MC_OVERRIDDEN=()
+
+# MariaDB 11 قد تأتي بلا الأسماء القديمة mysql/mysqld
+command -v "$MC_MYSQL_BIN" >/dev/null 2>&1 || { [[ "$MC_MYSQL_BIN" == mysql ]] && MC_MYSQL_BIN=mariadb; }
+if [[ "$MC_MYSQLD_BIN" == mysqld ]] && ! command -v mysqld >/dev/null 2>&1; then
+    for _mc_b in mariadbd /usr/sbin/mysqld /usr/sbin/mariadbd /usr/libexec/mysqld /usr/libexec/mariadbd; do
+        command -v "$_mc_b" >/dev/null 2>&1 && { MC_MYSQLD_BIN="$_mc_b"; break; }
+    done
+    unset _mc_b
+fi
 
 # المفاتيح المُدارة ومداها — يجب أن تطابق DbTuning::KEYS حرفياً
 # النوع: size | int | num | enum | path   ·   dyn: 1 = يُطبَّق بـ SET GLOBAL
@@ -60,12 +71,13 @@ declare -gA MC_ENUM=(
     [query_cache_type]="ON OFF DEMAND"
 )
 # 1 = ديناميكي (SET GLOBAL) · 0 = ثابت (يلزم إعادة تشغيل)
+# 2 = بحسب الإصدار: نجرّب SET GLOBAL، وإن قال الخادم «للقراءة فقط» فهو ينتظر إعادة التشغيل
 declare -gA MC_DYN=(
-    [innodb_buffer_pool_size]=0           [key_buffer_size]=1
+    [innodb_buffer_pool_size]=2           [key_buffer_size]=1
     [max_connections]=1                   [tmp_table_size]=1
     [max_heap_table_size]=1               [slow_query_log]=1
     [long_query_time]=1                   [slow_query_log_file]=1
-    [innodb_log_file_size]=0              [innodb_flush_log_at_trx_commit]=1
+    [innodb_log_file_size]=2              [innodb_flush_log_at_trx_commit]=1
     [query_cache_size]=1                  [query_cache_type]=0
     [table_open_cache]=1                  [thread_cache_size]=1
 )
@@ -173,11 +185,80 @@ mc_backup_all() {
 # يضمن سطر !includedir في my.cnf (بعد النسخ الاحتياطي)
 mc_ensure_includedir() {
     local dir="${MC_CNF_D%/}"
-    if grep -qE "^[[:space:]]*!includedir[[:space:]]+${dir//\//\\/}/?[[:space:]]*$" "$MC_MY_CNF"; then
+    if grep -qE "^[[:space:]]*!includedir[[:space:]]+${dir//./\\.}/?[[:space:]]*$" "$MC_MY_CNF"; then
         return 0
     fi
     printf '\n# Raad\n!includedir %s\n' "$dir" >> "$MC_MY_CNF"
     mc_say "أُضيف '!includedir ${dir}' إلى ${MC_MY_CNF}"
+    return 0
+}
+
+# القيم التي سيقلع بها الخادم فعلاً، بترتيب قراءته هو (key=value في كل سطر، والأخير يسود).
+# نسأل mysqld نفسه بدل محاكاة ترتيب الأقسام والملفات. لا يلمس الخادم الحي.
+mc_startup_args() {
+    local out
+    out=$("$MC_MYSQLD_BIN" --defaults-file="$MC_MY_CNF" --print-defaults 2>/dev/null) || return 1
+    [[ "$out" == *"following arguments"* ]] || return 1
+    printf '%s\n' "$out" | tr ' ' '\n' | awk '
+        /^--[A-Za-z]/ {
+            line = substr($0, 3); eq = index(line, "=")
+            key = eq ? substr(line, 1, eq - 1) : line
+            val = eq ? substr(line, eq + 1) : "1"
+            gsub(/-/, "_", key); sub(/^loose_/, "", key)
+            print tolower(key) "=" val
+        }'
+}
+
+# مفاتيح ملف Raad التي تُلغيها قيمة تُقرأ بعده → MC_OVERRIDDEN (‏«key=القيمة السائدة»).
+# يفشل (2) إن تعذّر سؤال mysqld.
+mc_find_overridden() {
+    local args k want got
+    MC_OVERRIDDEN=()
+    args=$(mc_startup_args) || return 2
+    for k in $(mc_keys); do
+        want=$(mc_current_file_value "$k")
+        [[ -n "$want" ]] || continue
+        got=$(printf '%s\n' "$args" | awk -v k="$k" 'index($0, k "=") == 1 { v = substr($0, length(k) + 2) } END { print v }')
+        [[ "$got" == "$want" ]] || MC_OVERRIDDEN+=("${k}=${got}")
+    done
+    return 0
+}
+
+MC_INCLUDE_MARK="# Raad: يُقرأ أخيراً حتى لا تُلغى قيمه بما فوقه"
+
+# يحذف سطر !include الذي أضافه Raad (قبل حذف ملفه، وإلا اشتكى MySQL 8 من ملف مفقود)
+mc_remove_include() {
+    local tmp
+    grep -qxF "!include ${MC_RAAD_CNF}" "$MC_MY_CNF" 2>/dev/null || return 0
+    tmp=$(mktemp) || return 1
+    grep -vxF -e "!include ${MC_RAAD_CNF}" -e "$MC_INCLUDE_MARK" "$MC_MY_CNF" > "$tmp"
+    cat "$tmp" > "$MC_MY_CNF" || { rm -f "$tmp"; return 1; }
+    rm -f "$tmp"
+}
+
+# يضمن أن قيم Raad هي التي تسود عند الإقلاع. في cPanel يسبق سطر !includedir قسم [mysqld] في
+# my.cnf، فتُقرأ قيم cPanel بعد ملفنا وتُلغيه: الضبط يعمل حيّاً ثم يضيع بعد أول إعادة تشغيل.
+# الحل سطر واحد في آخر my.cnf يعيد قراءة ملفنا وحده — لا نلمس مفاتيح cPanel ولا ترتيب بقية الملفات.
+mc_ensure_wins() {
+    local rc=0
+    mc_find_overridden || rc=$?
+    if [[ $rc -eq 0 && ${#MC_OVERRIDDEN[@]} -eq 0 ]]; then
+        return 0
+    fi
+    [[ $rc -eq 0 ]] && mc_say "قيمة أخرى في ${MC_MY_CNF} تُقرأ بعد ملف Raad وتُلغيه: ${MC_OVERRIDDEN[*]}"
+    mc_remove_include || return 1     # السطر موجود لكنه لم يعد الأخير: يُنقل إلى النهاية
+    printf '\n%s\n!include %s\n' "$MC_INCLUDE_MARK" "$MC_RAAD_CNF" >> "$MC_MY_CNF" || return 1
+    mc_say "أُضيف '!include ${MC_RAAD_CNF}' إلى آخر ${MC_MY_CNF}"
+    rc=0
+    mc_find_overridden || rc=$?
+    if [[ $rc -ne 0 ]]; then
+        mc_say "⚠ تعذّر سؤال ${MC_MYSQLD_BIN} عن القيم النهائية — راجعها بعد إعادة التشغيل"
+        return 0
+    fi
+    if [[ ${#MC_OVERRIDDEN[@]} -gt 0 ]]; then
+        mc_bad "ما زالت قيم أخرى تسود على ملف Raad: ${MC_OVERRIDDEN[*]}"
+        return 1
+    fi
     return 0
 }
 
@@ -281,15 +362,57 @@ mc_alive() {
     "$MC_MYSQL_BIN" --batch --skip-column-names -e "SELECT 1" >/dev/null 2>&1
 }
 
+mc_live_value() {
+    "$MC_MYSQL_BIN" --batch --skip-column-names -e "SELECT @@GLOBAL.$1" 2>/dev/null
+}
+
+# هل القيمة الحيّة هي المطلوبة؟ الأحجام قد يقرّبها الخادم إلى أعلى (وحدات الـ pool)، فتُقبل
+# الزيادة حتى 1G، ولا يُقبل النقص: بعض إصدارات MariaDB تقبل الأمر ثم تُبقي الحجم القديم.
+mc_live_matches() {
+    local k="$1" want="$2" got
+    got=$(mc_live_value "$k") || return 1
+    [[ -n "$got" ]] || return 1
+    case "${MC_TYPE[$k]}" in
+        size) [[ "$got" =~ ^[0-9]+$ ]] || return 1
+              if [[ "$k" == innodb_buffer_pool_size ]]; then
+                  (( got >= want && got - want <= 1073741824 ))
+              else
+                  (( got <= want + 1048576 && got >= want - 1048576 ))
+              fi ;;
+        num)  awk -v a="$got" -v b="$want" 'BEGIN { d = a - b; exit !(d < 0.001 && d > -0.001) }' ;;
+        enum) case "${got^^}" in 1) got=ON ;; 0) got=OFF ;; *) got="${got^^}" ;; esac
+              case "${want^^}" in 1) want=ON ;; 0) want=OFF ;; *) want="${want^^}" ;; esac
+              [[ "$got" == "$want" ]] ;;
+        *)    [[ "$got" == "$want" ]] ;;
+    esac
+}
+
+# بعد إعادة التشغيل: يطبع ما لم يسرِ من القيم المطلوبة (تحذير، لا فشل: الخادم يعمل)
+# $1 = اسم مصفوفة ترابطية بالقيم المطلوبة
+mc_report_live() {
+    local -n _w="$1"
+    local k bad=()
+    for k in $(mc_keys); do
+        [[ -n "${_w[$k]+x}" ]] || continue
+        mc_live_matches "$k" "${_w[$k]}" || bad+=("${k}: المطلوب ${_w[$k]} والفعلي $(mc_live_value "$k")")
+    done
+    if [[ ${#bad[@]} -eq 0 ]]; then
+        mc_say "✔ كل القيم المطلوبة سارية فعلاً بعد إعادة التشغيل"
+        return 0
+    fi
+    for k in "${bad[@]}"; do mc_say "⚠ لم تسرِ كما طُلبت — ${k}"; done
+    return 1
+}
+
 # تطبيق المفاتيح الديناميكية بـ SET GLOBAL (بلا إعادة تشغيل)
 # $1 = اسم مصفوفة ترابطية بالقيم الجديدة (المفاتيح الثابتة تُتجاهل هنا)
 mc_apply_dynamic() {
     local -n _s="$1"
-    local k v sql
+    local k v sql err before
     MC_DYNAMIC_APPLIED=(); MC_DYNAMIC_FAILED=(); MC_STATIC_PENDING=()
     for k in $(mc_keys); do
         [[ -n "${_s[$k]+x}" ]] || continue
-        if [[ "${MC_DYN[$k]}" != "1" ]]; then
+        if [[ "${MC_DYN[$k]}" == "0" ]]; then
             MC_STATIC_PENDING+=("${k}=${_s[$k]}")
             continue
         fi
@@ -304,8 +427,18 @@ mc_apply_dynamic() {
             path) sql="SET GLOBAL ${k} = '${v}'" ;;
             *)    sql="SET GLOBAL ${k} = ${v}" ;;
         esac
-        if "$MC_MYSQL_BIN" --batch --skip-column-names -e "$sql" >/dev/null 2>&1; then
-            MC_DYNAMIC_APPLIED+=("${k}=${v}")
+        before=""
+        [[ "${MC_DYN[$k]}" == "2" ]] && before=$(mc_live_value "$k")
+        if err=$("$MC_MYSQL_BIN" --batch --skip-column-names -e "$sql" 2>&1 >/dev/null); then
+            # قُبل الأمر ولم يتغيّر شيء (تصغير تجاهله الخادم) ← ليس مطبَّقاً
+            if [[ "${MC_DYN[$k]}" == "2" ]] && { ! mc_live_matches "$k" "$v" \
+                || [[ "$before" =~ ^[0-9]+$ && "$(mc_live_value "$k")" == "$before" && $(( before - v )) -gt 134217728 ]]; }; then
+                MC_STATIC_PENDING+=("${k}=${v}")
+            else
+                MC_DYNAMIC_APPLIED+=("${k}=${v}")
+            fi
+        elif [[ "${MC_DYN[$k]}" == "2" && "$err" == *"ERROR 1238"* ]]; then
+            MC_STATIC_PENDING+=("${k}=${v}")
         else
             MC_DYNAMIC_FAILED+=("${k}=${v}")
         fi
@@ -351,4 +484,88 @@ mc_restore_all() {
         restore_specific_backup "$MC_MY_BAK" "$MC_MY_CNF" >/dev/null || mc_bad "فشلت استعادة ${MC_MY_CNF}"
     fi
     return 0
+}
+
+# ── تدوير سجل الاستعلامات البطيئة ─────────────────────────────────────────
+# لا تدوير له في cPanel ولا في حزم MariaDB: تشغيله وحده يعني ملفاً يكبر بلا حد.
+
+# المسار المطلق للسجل (الخادم قد يعيده نسبياً إلى datadir)
+mc_slowlog_path() {
+    local f d
+    f=$(mc_live_value slow_query_log_file) || return 1
+    if [[ "$f" != /* ]]; then
+        d=$(mc_live_value datadir) || return 1
+        [[ "$d" == /* && -n "$f" ]] || return 1
+        f="${d%/}/${f#./}"
+    fi
+    # يُكتب في ملف إعداد يقرؤه root: لا مسافات ولا أقواس ولا رموز توسيع
+    [[ "$f" =~ ^/[A-Za-z0-9._/-]{1,250}$ && "$f" != *..* ]] || return 1
+    echo "$f"
+}
+
+# هل يدوّره ملف آخر؟ المسار المكرر يجعل logrotate يتخطى الملف الثاني بخطأ. يطبع اسم الملف الآخر.
+mc_slowlog_rotated_by() {
+    local path="$1" f pat
+    for f in "${MC_LOGROTATE_D}"/*; do
+        [[ -f "$f" && "$f" != "$MC_SLOW_ROTATE" ]] || continue
+        while IFS= read -r pat; do
+            # shellcheck disable=SC2053  # المقارنة بنمط مقصودة: logrotate يقبل *
+            [[ "$path" == $pat ]] && { echo "$f"; return 0; }
+        done < <(sed 's/#.*//' "$f" | awk '{
+            gsub(/[{}]/, " & ")
+            for (i = 1; i <= NF; i++) {
+                if ($i == "{") depth++
+                else if ($i == "}") depth--
+                else if (depth == 0) { gsub(/"/, "", $i); if ($i ~ /^\//) print $i }
+            }
+        }')
+    done
+    return 1
+}
+
+# يكتب ملف التدوير للسجل الحالي. الفشل هنا تحذير لا خطأ: السجل يعمل، والمستخدم يعرف.
+mc_slowlog_rotate_on() {
+    local path dir owner group mode other su=""
+    if [[ ! -d "$MC_LOGROTATE_D" ]]; then
+        mc_say "⚠ لا logrotate على السيرفر: سجل الاستعلامات البطيئة سيكبر بلا حد"
+        return 1
+    fi
+    path=$(mc_slowlog_path) || { mc_say "⚠ تعذّرت معرفة مسار سجل الاستعلامات البطيئة، فلم يُضبط تدويره"; return 1; }
+    if other=$(mc_slowlog_rotated_by "$path"); then
+        rm -f "$MC_SLOW_ROTATE"
+        mc_say "✔ تدوير السجل موجود من قبل في ${other}"
+        return 0
+    fi
+    # logrotate يرفض مجلداً يكتب فيه غير root إلا باسم صاحبه (مثل /var/lib/mysql)
+    dir=$(dirname "$path")
+    read -r owner group mode < <(stat -c '%U %G %a' "$dir" 2>/dev/null) || true
+    if [[ -n "${owner:-}" && "$owner" != UNKNOWN && "$group" != UNKNOWN ]] \
+        && { [[ "$owner" != root ]] || (( 8#${mode} & 8#022 )); }; then
+        su="    su ${owner} ${group}"
+    fi
+    backup_file "$MC_SLOW_ROTATE" >/dev/null || return 1
+    {
+        echo "# Raad: تدوير سجل الاستعلامات البطيئة. يُحذف مع «إزالة ضبط رعد»."
+        echo "${path} {"
+        [[ -n "$su" ]] && echo "$su"
+        # copytruncate: الخادم يبقى على الملف نفسه، فلا حاجة إلى حساب في قاعدة البيانات لأمر FLUSH
+        printf '    %s\n' weekly "maxsize 100M" "rotate 4" missingok notifempty compress delaycompress copytruncate
+        echo "}"
+    } > "$MC_SLOW_ROTATE" || { mc_say "⚠ تعذّرت كتابة ${MC_SLOW_ROTATE}"; return 1; }
+    chmod 644 "$MC_SLOW_ROTATE"
+    mc_say "✔ تدوير السجل: أسبوعياً أو عند 100MB، وتُحفظ 4 نسخ (${path})"
+}
+
+# إزالة ضبط رعد: التدوير يُحذف، والسجل يُطفأ حيّاً إن لم يشغّله ملف آخر (وإلا كبر بلا تدوير)
+mc_slowlog_rotate_off() {
+    [[ -f "$MC_SLOW_ROTATE" ]] || return 0
+    local args v
+    if args=$(mc_startup_args); then
+        v=$(printf '%s\n' "$args" | awk -F= '$1 == "slow_query_log" { v = $2 } END { print tolower(v) }')
+        if [[ "$v" != 1 && "$v" != on && "$v" != true ]]; then
+            "$MC_MYSQL_BIN" -e "SET GLOBAL slow_query_log = 0" >/dev/null 2>&1 && mc_say "✔ أُطفئ سجل الاستعلامات البطيئة"
+        fi
+    fi
+    backup_file "$MC_SLOW_ROTATE" >/dev/null || true
+    rm -f "$MC_SLOW_ROTATE"
 }

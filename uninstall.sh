@@ -204,6 +204,18 @@ say "الإضافة أُزيلت من WHM"
 section "4) الملفات"
 if [[ $PURGE -eq 1 ]]; then
     # ملفات تحمل اسم رعد فقط — لا نلمس ملفًا مشتركًا بين أدوات أخرى
+    # وسطرنا في my.cnf قبل حذف ملفه: MySQL 8 يشتكي من !include لملف مفقود
+    if [[ $DRY -eq 0 ]] && grep -qxF '!include /etc/my.cnf.d/zz-raad-mysql.cnf' "${ROOT}/etc/my.cnf" 2>/dev/null; then
+        sed -i -e '/^# Raad: يُقرأ أخيراً/d' -e '\#^!include /etc/my\.cnf\.d/zz-raad-mysql\.cnf$#d' "${ROOT}/etc/my.cnf"
+    fi
+    # سجل البطء الذي شغّله رعد يُطفأ مع حذف تدويره (إلا إن شغّله صاحب السيرفر في my.cnf)
+    SLOW_ROTATE="${ROOT}/etc/logrotate.d/raad-mysql-slow"
+    if [[ -f "$SLOW_ROTATE" ]]; then
+        if [[ $DRY -eq 0 && -z "$ROOT" ]] && ! grep -rqiE '^[[:space:]]*slow[_-]query[_-]log[[:space:]]*(=|$)' /etc/my.cnf /etc/my.cnf.d --exclude=zz-raad-mysql.cnf 2>/dev/null; then
+            mysql -e "SET GLOBAL slow_query_log = 0" >/dev/null 2>&1 || warn "سجل الاستعلامات البطيئة: أطفئه يدويًا (SET GLOBAL slow_query_log = 0)"
+        fi
+        rm_path "$SLOW_ROTATE"
+    fi
     rm_path "${ROOT}/etc/my.cnf.d/zz-raad-mysql.cnf"
     for f in "${ROOT}"/opt/cpanel/ea-php*/root/etc/php.d/zz-raad-*.ini; do rm_path "$f"; done
     F2B_CHANGED=0
@@ -261,6 +273,7 @@ else
         say "البيانات واللقطات محفوظة في ${INSTALL_DIR}.uninstalled-${TS}"
     fi
     LEFT=()
+    [[ -e "${ROOT}/etc/logrotate.d/raad-mysql-slow" ]] && LEFT+=("${ROOT}/etc/logrotate.d/raad-mysql-slow")
     [[ -e "${ROOT}/etc/my.cnf.d/zz-raad-mysql.cnf" ]] && LEFT+=("${ROOT}/etc/my.cnf.d/zz-raad-mysql.cnf")
     for f in "${ROOT}"/opt/cpanel/ea-php*/root/etc/php.d/zz-raad-*.ini "${ROOT}/etc/fail2ban/jail.d/raad.conf" "${ROOT}/etc/sysctl.d/90-raad.conf"; do
         [[ -e "$f" ]] && LEFT+=("$f")

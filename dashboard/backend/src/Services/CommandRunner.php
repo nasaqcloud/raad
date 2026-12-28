@@ -52,7 +52,8 @@ class CommandRunner
 
         // PHP Manager
         'apply_php_profile'             => '/opt/raad/modules/php_manager/apply_php_profile.sh',
-        'install_extensions'            => '/opt/raad/modules/php_manager/install_extensions.sh',
+        // إضافات Apache وPHP الأساسية — الوسائط من EaEssentials::PROFILES و phpCatalog() (StackController)
+        'ea_essentials'                 => '/opt/raad/modules/php_manager/ea_essentials.sh',
         // تشخيص PHP: تفعيل/إيقاف سجل البطء لدومين — الوسائط في PhpDiagnosticsController (دومين من القائمة الفعلية + on|off + 3|5|10)
         'php_slowlog'                   => '/opt/raad/modules/php_manager/php_slowlog.sh',
         // ضبط pool دومين واحد — الوسائط key=value بعد تحقق صارم في PhpPoolTuning::validate
@@ -65,6 +66,12 @@ class CommandRunner
         // صيانة بضغطة من «الفحص الشامل»: OPTIMIZE / MyISAM→InnoDB / حذف المجهولين / test الفارغة.
         // الوسائط = جداول ظهرت في الفحص نفسه فقط (DbDiagnosticsController::maintain)
         'db_maintain'                   => '/opt/raad/modules/db_tuner/db_maintain.sh',
+        // المتابعة التلقائية: وضعها (off|alert|safe) أو التراجع عن آخر تغيير لها
+        'db_watch'                      => '/opt/raad/modules/db_tuner/db_watch.sh',
+        // عيّنة قصيرة من كل الاستعلامات (ثوانٍ من قائمة ثابتة) تُحذف بعد تلخيصها
+        'db_sample'                     => '/opt/raad/modules/db_tuner/db_sample.sh',
+        // cron حقيقي بدل wp-cron — الدومين من فحص جديد (DbDiagnosticsController::itemArgs)
+        'wp_cron'                       => '/opt/raad/modules/cache_manager/wp_cron.sh',
 
         // الصيانة (MaintenanceController): كل الوسائط من قوائم ثابتة أو من نتيجة فحص جديد
         'nginx_custom'                  => '/opt/raad/modules/maintenance/nginx_custom.sh',
@@ -72,6 +79,9 @@ class CommandRunner
         'mail_queue'                    => '/opt/raad/modules/maintenance/mail_queue.sh',
         'disk_cleanup'                  => '/opt/raad/modules/maintenance/disk_cleanup.sh',
         'sysctl_tune'                   => '/opt/raad/modules/maintenance/sysctl_tune.sh',
+
+        // تحديث رعد وإعادة تثبيته والعودة عنه — الوسائط ثابتة في SystemController::UPDATE_ARGS
+        'raad_self_update'              => '/opt/raad/modules/maintenance/self_update.sh',
 
         // Cache Manager
         'set_cache_level'               => '/opt/raad/modules/cache_manager/set_cache_level.sh',
@@ -158,6 +168,19 @@ class CommandRunner
      */
     public function run(string $scriptKey, array $allowedArgs, array $userArgs): array
     {
+        return $this->runAs('user', 'user_triggered', $scriptKey, $allowedArgs, $userArgs);
+    }
+
+    /**
+     * run() باسم من طبّق التغيير وسببه في سجل التغييرات. ‏auto_tuner = طبّقه رعد وحده،
+     * ويُعلَّم «مطبَّقاً» كي لا يظهر توصيةً معلّقة.
+     *
+     * @param string[] $allowedArgs
+     * @param string[] $userArgs
+     * @return array{success: bool, output: string, exit_code: int, change_log_id: int}
+     */
+    public function runAs(string $appliedBy, string $reason, string $scriptKey, array $allowedArgs, array $userArgs): array
+    {
         $cmd = $this->buildCommand($scriptKey, $allowedArgs, $userArgs);
 
         // ── Log BEFORE execution ──────────────────────────────────────────
@@ -166,10 +189,13 @@ class CommandRunner
             action: 'execute',
             oldValue: null,
             newValue: implode(' ', $userArgs),
-            reason: 'user_triggered',
-            appliedBy: 'user',
+            reason: $reason,
+            appliedBy: $appliedBy,
             snapshotPath: null
         );
+        if ($appliedBy === 'auto_tuner') {
+            $this->db()->setRecommendationStatus($changeLogId, 'applied');
+        }
 
         // ── Execute ───────────────────────────────────────────────────────
         $output   = [];

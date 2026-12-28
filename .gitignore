@@ -10,3 +10,6 @@ Thumbs.db
 __pycache__/
 *.pyc
 dist/
+
+# مكتبة الواجهة تُشحن مع رعد (ليست تبعيات Composer)
+!assets/vendor/

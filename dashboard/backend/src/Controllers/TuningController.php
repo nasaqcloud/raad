@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Raad\Controllers;
 
 use Raad\Services\ChangeUndo;
+use Raad\Services\DbWatch;
+use Raad\Services\Paths;
 use Raad\Services\CommandRunner;
 use Raad\Services\SnapshotService;
 use Raad\Services\DB;
@@ -220,6 +222,13 @@ class TuningController
             return ['message' => "Change #{$id} was already rolled back.", 'already_done' => true];
         }
 
+        // تغيير طبّقته متابعة قاعدة البيانات: تراجعها يعيد القيمة الحيّة مع الملف ويوقف إعادتها
+        if ($entry['applied_by'] === 'auto_tuner' && DbWatch::ownsChange(DbWatch::load(Paths::installDir() . '/data'), $id)) {
+            $r = $this->runner->run('db_watch', ['undo'], ['undo']);
+            return $r['success']
+                ? ['success' => true, 'message' => "Change #{$id} rolled back successfully.", 'notes' => [], 'module' => $entry['module'], 'action' => $entry['action']]
+                : ['success' => false, 'error' => $r['output'], 'module' => $entry['module'], 'action' => $entry['action']];
+        }
         if ($entry['applied_by'] === 'auto_tuner') {
             throw new \InvalidArgumentException(Lang::t('هذا السجل توصية وليس تغييراً مُطبَّقاً — استخدم "تجاهل" بدل التراجع.'));
         }

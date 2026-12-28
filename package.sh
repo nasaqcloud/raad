@@ -66,6 +66,19 @@ CRITICAL_PATHS=(
     config/webserver.schema.json
     config/defaults.yaml
     modules/lib/common.sh
+    modules/db_tuner/db_first_setup.php
+    modules/db_tuner/db_first_setup.sh
+    modules/db_tuner/db_sample.sh
+    modules/db_tuner/db_watch.php
+    modules/db_tuner/db_watch.sh
+    dashboard/backend/src/Services/DbWatch.php
+    modules/db_tuner/db_wp_report.php
+    modules/php_manager/cgi_sites.php
+    modules/php_manager/ea_essentials.php
+    modules/php_manager/ea_essentials.sh
+    modules/maintenance/self_update.sh
+    dashboard/backend/src/Services/EaEssentials.php
+    modules/cache_manager/wp_cron.sh
     modules/webserver_composer/nginx_sync.php
     modules/webserver_composer/nginx_sync.sh
     modules/migrate/migrate.sh
@@ -83,6 +96,7 @@ CRITICAL_PATHS=(
     tools/i18n.py
     lang/en.json
     assets/raad-ui.css
+    assets/vendor/chart.umd.js
     assets/fonts/inter-400.woff2
     assets/fonts/plex-arabic-400.woff2
     dashboard/backend/src/Services/Lang.php

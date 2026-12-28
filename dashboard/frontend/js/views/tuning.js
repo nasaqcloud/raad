@@ -103,9 +103,9 @@ async function loadRecommendations() {
             container.innerHTML = `
                 <div class="card" style="text-align:center;padding:48px">
                     <div class="tn-ok">${icon('checkc')}</div>
-                    <div style="font-weight:700;font-size:16px">${t('الإعداد مُحسَّن!')}</div>
+                    <div style="font-weight:700;font-size:16px">${t('لا توصيات الآن')}</div>
                     <div style="color:var(--text-muted);margin-top:8px;font-size:13px">
-                        ${t('لا توجد توصيات حالياً. السيرفر يعمل بشكل مثالي.')}
+                        ${t('لم يجد التحليل الدوري ما يقترحه. لفحص كل الأجزاء افتح «حسّن كل شيء».')}
                     </div>
                 </div>`;
             return;

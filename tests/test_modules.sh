@@ -182,6 +182,7 @@ check "لا مفتاح مكرر في ALLOWED_SCRIPTS" '[[ -z "${DUP// /}" ]]'
 #   elastic_fpm_{watcher,daemon}.sh   يعملان تحت systemd لا عبر CommandRunner
 #   tune_mysql.sh                     مُعطَّل عمدًا في v2.5.0 — إعادته للقائمة تُعيد ضررًا مثبتًا
 #   security_scan_cron.sh             يعمل من cron فقط؛ الواجهة تستدعي الخدمة مباشرة (قراءة فقط)
+#   db_tuner/db_first_setup.sh       من install.sh وraad db setup؛ الواجهة تطبّق القيم نفسها عبر db_tune
 #   barq/barq_apache.sh               يستدعيه nginx_sync.sh داخل دورة التوليد (لا من الواجهة)
 #   barq/install_barq.sh              يستدعيه barq_ctl.sh install (وهو في القائمة البيضاء)
 #   webserver_composer/cpanel_hook.sh يستدعيه cPanel (Hook قياسي يسجّله nginx_sync.sh enable)
@@ -190,6 +191,7 @@ NOT_UI_TRIGGERED=(
     modules/monitoring_agent/elastic_fpm_watcher.sh modules/monitoring_agent/elastic_fpm_daemon.sh
     modules/db_tuner/tune_mysql.sh
     modules/security_hardener/security_scan_cron.sh
+    modules/db_tuner/db_first_setup.sh
     modules/barq/barq_apache.sh modules/barq/install_barq.sh modules/barq/barq_lib.sh
     modules/webserver_composer/cpanel_hook.sh
 )
@@ -213,7 +215,7 @@ for key in apply_php_profile php_slowlog php_pool_tune db_tune nginx_sync servic
            configure_brotli configure_apcu apply_disable_functions configure_modsecurity \
            configure_fail2ban apply_bot_protection collect_metrics health_check enable_http3 \
            install_apache install_mysql install_nginx install_php install_litespeed \
-           install_extensions apply_pattern_apache_only apply_pattern_nginx_only \
+           ea_essentials raad_self_update apply_pattern_apache_only apply_pattern_nginx_only \
            apply_pattern_nginx_apache apply_pattern_nginx_litespeed apply_pattern_full_hybrid \
            apply_pattern_adaptive_mesh; do
     if allowed_keys | grep -qx "$key"; then
@@ -1815,7 +1817,7 @@ check "assets/raad-ui.css: وضع فاتح وداكن بنفس الرموز" \
 check "الخطوط محلية (woff2 + رخص OFL) ولا Google Fonts في الواجهة" \
     'ls assets/fonts/*.woff2 >/dev/null && ls assets/fonts/LICENSE-* >/dev/null && ! grep -q "fonts.googleapis" whm-plugin/index.php'
 check "مسار raad_asset بقائمة بيضاء صارمة (لا ../ ولا امتدادات أخرى) وnosniff" \
-    'grep -qF "~^(?:fonts/[a-z0-9-]+\\.woff2|raad-ui\\.css)\$~D" whm-plugin/index.php && grep -A14 "isset(\$_GET\[.raad_asset.\])" whm-plugin/index.php | grep -q nosniff'
+    'grep -qF "~^(?:fonts/[a-z0-9-]+\\.woff2|vendor/chart\\.umd\\.js|raad-ui\\.css)\$~D" whm-plugin/index.php && grep -A14 "isset(\$_GET\[.raad_asset.\])" whm-plugin/index.php | grep -q nosniff'
 check "الوضع يُطبَّق قبل الرسم (لا وميض) ويحفظ في localStorage" \
     'grep -qF "localStorage.getItem(" whm-plugin/index.php && grep -qF "raad-theme" whm-plugin/index.php && grep -qF "prefers-color-scheme" whm-plugin/index.php'
 check "icon() موجودة في icons.js وفي IIFE الخاص بـ index.php" \
@@ -1859,7 +1861,7 @@ un_setup() {
     touch "$R/etc/systemd/system/raad-monitor.service" "$R/etc/systemd/system/barq-engine.service" \
           "$R/etc/systemd/system/other.service" "$R/etc/cron.d/raad-nginx" "$R/etc/cron.d/other" \
           "$R/etc/chkserv.d/barq-engine" "$R/usr/local/cpanel/whostmgr/docroot/cgi/raad/index.php" \
-          "$R/var/cpanel/apps/raad.conf" "$R/etc/my.cnf.d/zz-raad-mysql.cnf" "$R/etc/my.cnf.d/server.cnf" \
+          "$R/var/cpanel/apps/raad.conf" "$R/etc/my.cnf.d/zz-raad-mysql.cnf" "$R/etc/my.cnf.d/server.cnf" "$R/etc/logrotate.d/raad-mysql-slow" \
           "$R/opt/cpanel/ea-php83/root/etc/php.d/zz-raad-profile.ini" \
           "$R/opt/cpanel/ea-php83/root/etc/php.d/10-opcache.ini" "$R/etc/fail2ban/jail.d/raad.conf"
     printf 'barq-engine:1\nhttpd:1\n' > "$R/etc/chkserv.d/chkservd.conf"
@@ -1910,7 +1912,7 @@ check "--yes بلا --purge: مجلد التثبيت يُنقل جانبًا (ل
 un_setup nginx_apache 0
 un_run --yes --purge; rc=$?
 check "--purge: ملفات zz-raad-* وjail رعد حُذفت، وملفات الآخرين في المجلدات نفسها باقية" \
-    '[[ $rc -eq 0 && ! -e "$R/etc/my.cnf.d/zz-raad-mysql.cnf" && -e "$R/etc/my.cnf.d/server.cnf" && ! -e "$R/opt/cpanel/ea-php83/root/etc/php.d/zz-raad-profile.ini" && -e "$R/opt/cpanel/ea-php83/root/etc/php.d/10-opcache.ini" && ! -e "$R/etc/fail2ban/jail.d/raad.conf" ]]'
+    '[[ $rc -eq 0 && ! -e "$R/etc/my.cnf.d/zz-raad-mysql.cnf" && ! -e "$R/etc/logrotate.d/raad-mysql-slow" && -e "$R/etc/my.cnf.d/server.cnf" && ! -e "$R/opt/cpanel/ea-php83/root/etc/php.d/zz-raad-profile.ini" && -e "$R/opt/cpanel/ea-php83/root/etc/php.d/10-opcache.ini" && ! -e "$R/etc/fail2ban/jail.d/raad.conf" ]]'
 check "--purge: مجلد التثبيت حُذف نهائيًا" '[[ ! -e "$R/opt/raad" ]] && ! ls -d "$R"/opt/raad.uninstalled-* >/dev/null 2>&1'
 check "--purge: إعداد mod_remoteip الخاص برعد حُذف وملفات conf.d الأخرى باقية" \
     '[[ ! -e "$R/etc/apache2/conf.d/raad-remoteip.conf" && -e "$R/etc/apache2/conf.d/other.conf" ]]'
@@ -1963,6 +1965,10 @@ check "API الجديدة في Router وapi.js وindex.php" \
 # UpdateCheck بجلب وهمي: لا شبكة في الاختبار
 mkdir -p "$CP_T/inst/data" "$CP_T/inst/config" && echo "2.9.0" > "$CP_T/inst/VERSION"
 uc_php() { php -r 'require "dashboard/backend/src/Services/Lang.php"; require "dashboard/backend/src/Services/Paths.php"; require "dashboard/backend/src/Services/UpdateCheck.php"; use Raad\Services\UpdateCheck; '"$1" -- "$CP_T/inst"; }
+check "واجهة WHM لا تحمّل سكربتًا من موقع خارجي، وChart.js مطابق لحزمة npm 4.4.0" \
+    '! grep -qE "<script[^>]+src=\"https?:" whm-plugin/index.php && [[ "$(openssl dgst -sha384 -binary assets/vendor/chart.umd.js | base64 -w0)" == "FcQlsUOd0TJjROrBxhJdUhXTUgNJQxTMcxZe6nHbaEfFL1zjQ+bq/uRoBQxb0KMo" ]]'
+check "نسخة تطوير تُعلَّم عند التثبيت، واللوحة لا تمرّر --force" \
+    'grep -q "data/dev_build" install.sh && ! grep -A6 "UPDATE_ARGS = \[" dashboard/backend/src/Controllers/SystemController.php | grep -q -- "--force"'
 check "UpdateCheck: إصدار أحدث ⇒ update_available وأمر التحديث من الرابط الافتراضي" \
     '[[ "$(uc_php "\$u = new UpdateCheck(\$argv[1], fn(\$x) => \"3.0.0\n\"); \$r = \$u->get(true); echo \$r[\"update_available\"] ? 1 : 0, \"|\", \$r[\"command\"];")" == "1|curl -sSL https://nasaqcloud.com/downloads/raad/raad.sh | bash" ]]'
 check "UpdateCheck: النتيجة تُحفظ 12 ساعة (لا جلب ثانٍ) وملفها 0600" \
@@ -1992,6 +1998,160 @@ while IFS= read -r line; do
         *)        [[ -n "$line" ]] && fail "DbAudit: مخرج غير متوقع: ${line}" ;;
     esac
 done < <(php tests/php/db_audit_test.php 2>&1)
+
+# 25.أ2 أساس الضبط: من يسود من ملفات my.cnf، ميزانية fcgid، قاعدة الـ pool، الحيّ بحسب الإصدار، الأدوار
+while IFS= read -r line; do
+    case "$line" in
+        "PASS "*) pass "DbAudit: ${line#PASS }" ;;
+        "FAIL "*) fail "DbAudit: ${line#FAIL }" ;;
+        *)        [[ -n "$line" ]] && fail "DbAudit: مخرج غير متوقع: ${line}" ;;
+    esac
+done < <(php tests/php/db_tuning_test.php 2>&1)
+
+# 25.أ2ب الإعداد الأول لقاعدة البيانات: ماذا يُقترح، وما لا يُمَس (الخوادم الحقيقية: tests/db_tune/run.sh)
+while IFS= read -r line; do
+    case "$line" in
+        "PASS "*) pass "DbFirstSetup: ${line#PASS }" ;;
+        "FAIL "*) fail "DbFirstSetup: ${line#FAIL }" ;;
+        *)        [[ -n "$line" ]] && fail "DbFirstSetup: مخرج غير متوقع: ${line}" ;;
+    esac
+done < <(php tests/php/db_first_setup_test.php 2>&1)
+# 25.أ2ب2 الإضافات الأساسية (EasyApache 4 الحقيقي: tests/ea_essentials/run.sh)
+while IFS= read -r line; do
+    case "$line" in
+        "PASS "*) pass "EaEssentials: ${line#PASS }" ;;
+        "FAIL "*) fail "EaEssentials: ${line#FAIL }" ;;
+        *)        [[ -n "$line" ]] && fail "EaEssentials: مخرج غير متوقع: ${line}" ;;
+    esac
+done < <(php tests/php/ea_essentials_test.php 2>&1)
+# الأمر نفسه بلغة واجهة عربية ثم إنجليزية: سطر الأوامر عربي كله، فالمخرج واحد حرفًا بحرف
+EAL=$(mktemp -d); mkdir -p "$EAL/bin" "$EAL/config"; cp -r lang "$EAL/lang"
+printf '#!/bin/sh\nprintf "ea-apache24\\nea-php84-php-common\\n"\n' > "$EAL/bin/rpm"
+printf '#!/bin/sh\nprintf "ea-php84-php-opcache\\nea-php84-php-intl\\nea-apache24-mod_headers\\n"\n' > "$EAL/bin/dnf"
+chmod +x "$EAL/bin/rpm" "$EAL/bin/dnf"
+ea_plan() { # <لغة الواجهة>
+    echo "{\"lang\":\"$1\"}" > "$EAL/config/ui.json"
+    PATH="$EAL/bin:$PATH" RAAD_INSTALL_DIR="$EAL" php modules/php_manager/ea_essentials.php plan "$EAL/pkgs" wordpress 2>&1
+}
+EA_AR=$(ea_plan ar); EA_EN=$(ea_plan en)
+check "raad php essentials عربي كله ولو كانت لغة الواجهة الإنجليزية" \
+    '[[ "$EA_AR" == "$EA_EN" ]] && grep -q "+ opcache  *يحفظ الكود" <<< "$EA_EN"'
+rm -rf "$EAL"
+# 25.أ2ج تقرير ووردبريس والتنظيف الاختياري (الخوادم الحقيقية: tests/db_tune/run.sh)
+while IFS= read -r line; do
+    case "$line" in
+        "PASS "*) pass "DbWpReport: ${line#PASS }" ;;
+        "FAIL "*) fail "DbWpReport: ${line#FAIL }" ;;
+        *)        [[ -n "$line" ]] && fail "DbWpReport: مخرج غير متوقع: ${line}" ;;
+    esac
+done < <(php tests/php/db_wp_report_test.php 2>&1)
+# 25.أ2هـ المتابعة التلقائية: متى تنبّه وتطبّق وتتراجع
+while IFS= read -r line; do
+    case "$line" in
+        "PASS "*) pass "DbWatch: ${line#PASS }" ;;
+        "FAIL "*) fail "DbWatch: ${line#FAIL }" ;;
+        *)        [[ -n "$line" ]] && fail "DbWatch: مخرج غير متوقع: ${line}" ;;
+    esac
+done < <(php tests/php/db_watch_test.php 2>&1)
+check "db_watch: أمر غير معروف مرفوض بالرمز 2" \
+    'for a in "" run "safe off" "x;y"; do bash modules/db_tuner/db_watch.sh $a >/dev/null 2>&1; [[ $? -eq 2 ]] || exit 1; done'
+check "db_watch: cron كل ساعة من install.sh، والإزالة تشمله" \
+    'grep -q "^    echo \"23 \* \* \* \* root .*db_watch.sh tick .*/etc/cron.d/raad-db-watch$" install.sh && grep -q "etc/cron.d/raad-\*" uninstall.sh'
+check "db_watch.php: لا إعادة تشغيل ولا SQL مباشر، والتطبيق عبر db_tune وحده" \
+    '! grep -qE -- "--restart|systemctl|SET GLOBAL|ALTER|DROP" modules/db_tuner/db_watch.php && grep -q "DbTuning::SCRIPT" modules/db_tuner/db_watch.php'
+DW_T=$(mktemp -d); mkdir -p "$DW_T/data"
+check "db_watch: الوضع يُحفظ ويُعرض بلا قاعدة بيانات" \
+    '( export RAAD_INSTALL_DIR="$DW_T" RAAD_CLI_TEST=1; bash modules/db_tuner/db_watch.sh safe >/dev/null && bash modules/db_tuner/db_watch.sh status | grep -q "تطبيق الآمن" && ! bash modules/db_tuner/db_watch.sh undo >/dev/null && bash modules/db_tuner/db_watch.sh off >/dev/null && [[ -z "$(bash modules/db_tuner/db_watch.sh tick 2>&1)" ]] )'
+rm -rf "$DW_T"
+check "alert_sender --notice: بلا قناة مضبوطة لا يرسل ولا يفشل" \
+    'd=$(mktemp -d); RAAD_INSTALL_DIR=$d python3 engine/alert_sender.py --notice "a" "b"; rc=$?; rm -rf "$d"; [[ $rc -eq 0 ]]'
+# 25.أ2د موقع بقي على CGI والسيرفر على fcgid/LSAPI
+while IFS= read -r line; do
+    case "$line" in
+        "PASS "*) pass "php_cgi_mode: ${line#PASS }" ;;
+        "FAIL "*) fail "php_cgi_mode: ${line#FAIL }" ;;
+        *)        [[ -n "$line" ]] && fail "php_cgi_mode: مخرج غير متوقع: ${line}" ;;
+    esac
+done < <(php tests/php/php_cgi_test.php 2>&1)
+check "db_maintain: وسائط التنظيف غير الصالحة مرفوضة بالرمز 2 قبل أي اتصال" \
+    'for a in "drop_index shop t" "drop_index shop t PRIMARY" "drop_index mysql user x" "clean_transients shop wp_posts" "clean_oembed shop wp_options" "autoload_off shop wp_options a;b" "autoload_off shop wp_posts x" "clean_transients shop wp_options x"; do RAAD_DB_MAINTAIN_TEST=1 RAAD_MYSQL_BIN=/nonexistent RAAD_LOG=/dev/null bash modules/db_tuner/db_maintain.sh $a >/dev/null 2>&1; [[ $? -eq 2 ]] || exit 1; done'
+check "db_sample: مدة خارج القائمة مرفوضة بالرمز 2" \
+    'for a in "" 5 600 "10 20" "x;y"; do RAAD_DB_MAINTAIN_TEST=1 RAAD_MYSQL_BIN=/nonexistent bash modules/db_tuner/db_sample.sh $a >/dev/null 2>&1; [[ $? -eq 2 ]] || exit 1; done'
+check "maintain(): التنظيف يُقبل من الفحص الجديد فقط (get(true) ثم itemArgs)" \
+    'php -r "\$s = file_get_contents(\"dashboard/backend/src/Controllers/DbDiagnosticsController.php\"); \$m = substr(\$s, strpos(\$s, \"public function maintain(\")); \$g = strpos(\$m, \"get(true)\"); \$a = strpos(\$m, \"itemArgs(\"); exit(\$g !== false && \$g < \$a ? 0 : 1);"'
+
+# cron حقيقي بدل wp-cron: موقع وهمي، وcrontab وrunuser وهميان
+WC_T=$(mktemp -d); mkdir -p "$WC_T/home/bob/public_html" "$WC_T/bin" "$WC_T/snap"
+echo "shop.example.com: bob==root==main==shop.example.com==$WC_T/home/bob/public_html==1.1.1.1:80==1.1.1.1:443" > "$WC_T/udd"
+printf '#!/bin/bash\nshift 3\nexec "$@"\n' > "$WC_T/bin/runuser"
+cat > "$WC_T/bin/crontab" <<STUB
+#!/bin/bash
+f="$WC_T/cron"
+if [[ "\$3" == -l ]]; then
+    [[ -f "$WC_T/deny" ]] && { echo "permission denied" >&2; exit 1; }
+    [[ -f "\$f" ]] || { echo "no crontab for bob" >&2; exit 1; }; cat "\$f"
+else [[ -f "$WC_T/nowrite" ]] && exit 1; cat "\$3" > "\$f"; fi
+STUB
+chmod +x "$WC_T/bin/"*
+wcron() { RAAD_WP_CRON_TEST=1 RAAD_USERDATADOMAINS="$WC_T/udd" RAAD_RUNUSER="$WC_T/bin/runuser" RAAD_CRONTAB_BIN="$WC_T/bin/crontab" RAAD_HOME_RE="$WC_T/home" \
+    RAAD_PHP_BIN="$(command -v php)" RAAD_SNAPSHOTS_DIR="$WC_T/snap" RAAD_LOG=/dev/null bash modules/cache_manager/wp_cron.sh "$@" > "$WC_T/out" 2>&1; }
+WCF="$WC_T/home/bob/public_html/wp-config.php"
+wc_reset() { rm -f "$WC_T"/{deny,nowrite,ran}; printf '<?php\n$a = 1;\n/* That'"'"'s all, stop editing! */\nrequire_once ABSPATH . "wp-settings.php";\n' > "$WCF"; cp "$WCF" "$WC_T/cfg0"
+    printf '0 3 * * * /usr/bin/backup 100%%\n' > "$WC_T/cron"; cp "$WC_T/cron" "$WC_T/cron0"; echo "<?php touch('$WC_T/ran');" > "${WCF%/*}/wp-cron.php"; }
+wc_same() { cmp -s "$WCF" "$WC_T/cfg0" && cmp -s "$WC_T/cron" "$WC_T/cron0"; }
+wc_reset
+check "wp_cron: دومين غير صالح أو غير موجود يُرفض" 'wcron real "a;b"; [[ $? -eq 2 ]] && ! wcron real nope.example.com && ! wcron stop shop.example.com && wc_same'
+check "wp_cron real: يشغّل مرة، يضيف المهمة، يوقف القديم، ومهام العميل باقية" \
+    'wcron real shop.example.com && [[ -f "$WC_T/ran" ]] && grep -qF "/usr/bin/backup 100%" "$WC_T/cron" && [[ $(grep -c "wp-cron.php" "$WC_T/cron") -eq 1 ]] && php -r "define(\"ABSPATH\",\"$WC_T/\"); file_put_contents(\"$WC_T/wp-settings.php\", \"<?php exit(DISABLE_WP_CRON === true ? 0 : 1);\"); require \"$WCF\"; exit(1);"'
+check "wp_cron real ثانية: لا تكرار" 'wcron real shop.example.com && [[ $(grep -c "wp-cron.php" "$WC_T/cron") -eq 1 && $(grep -c "BEGIN Raad" "$WCF") -eq 1 ]]'
+check "wp_cron undo: الملفان يعودان حرفياً" 'wcron undo shop.example.com && wc_same'
+wc_reset; echo '<?php exit(3);' > "${WCF%/*}/wp-cron.php"
+check "wp_cron real: فشل التشغيل التجريبي ⇒ لا تغيير" '! wcron real shop.example.com && wc_same'
+wc_reset; touch "$WC_T/deny"
+check "wp_cron real: تعذّر قراءة مهام العميل ⇒ لا كتابة فوقها" '! wcron real shop.example.com && wc_same'
+wc_reset; touch "$WC_T/nowrite"
+check "wp_cron real: تعذّرت إضافة المهمة ⇒ wp-config كما هو" '! wcron real shop.example.com && wc_same'
+wc_reset; sed -i "2i define('DISABLE_WP_CRON', false);" "$WCF"; cp "$WCF" "$WC_T/cfg0"
+check "wp_cron real: تعريف صريح في الملف قرار صاحبه ⇒ رفض" '! wcron real shop.example.com && wc_same'
+wc_reset; echo "*/9 * * * * cd ${WCF%/*} && php wp-cron.php" >> "$WC_T/cron"; cp "$WC_T/cron" "$WC_T/cron0"
+check "wp_cron real: مهمة أضافها العميل تكفي، والتراجع لا يحذفها" 'wcron real shop.example.com && cmp -s "$WC_T/cron" "$WC_T/cron0" && grep -q DISABLE_WP_CRON "$WCF" && wcron undo shop.example.com && wc_same'
+wc_reset; echo "<?php syntax error here" > "$WCF"; cp "$WCF" "$WC_T/cfg0"
+check "wp_cron real: wp-config غير سليم ⇒ تُحذف المهمة المضافة ولا يتغير شيء" '! wcron real shop.example.com && wc_same'
+wc_reset; mv "$WCF" "$WC_T/real.php"; ln -s "$WC_T/real.php" "$WCF"
+check "wp_cron: wp-config رابط رمزي ⇒ رفض" '! wcron real shop.example.com && ! grep -q DISABLE "$WC_T/real.php"'
+rm -rf "$WC_T"
+
+check "db_first_setup.sh: وضع غير معروف مرفوض بالرمز 2" 'bash modules/db_tuner/db_first_setup.sh nonsense >/dev/null 2>&1; [[ $? -eq 2 ]]'
+check "install.sh: الإعداد الأول لا يُطبَّق إلا بخيار صريح أو سؤال، وفشله لا يُسقط التثبيت" \
+    'grep -q "^DB_SETUP=ask" install.sh && grep -q "db_first_setup.sh\" installer" install.sh && [[ $(grep -A1 "db_first_setup.sh\" \(apply\|installer\)" install.sh | grep -c "|| log_warn") -eq 2 ]]'
+
+# 25.أ3 my_cnf.sh يسأل mysqld عن القيم النهائية ويضمن أن ملف رعد يُقرأ أخيراً (الخوادم الحقيقية: tests/db_tune/run.sh)
+DW_T=$(mktemp -d); mkdir -p "$DW_T/d" "$DW_T/bin"
+cat > "$DW_T/bin/mysqld" <<'STUB'
+#!/usr/bin/env bash
+# يقرأ my.cnf بترتيب mysqld: التضمين عند سطره
+rd() { local l f; while IFS= read -r l; do case "$l" in
+    '!includedir '*) for f in "${l#* }"/*.cnf; do [[ -f "$f" ]] && rd "$f"; done ;;
+    '!include '*) [[ -f "${l#* }" ]] && rd "${l#* }" ;;
+    *=*) printf -- '--%s ' "$(tr -d ' ' <<<"$l")" ;; esac; done < "$1"; }
+echo "mysqld would have been started with the following arguments:"
+rd "${1#--defaults-file=}"; echo
+STUB
+chmod +x "$DW_T/bin/mysqld"
+printf '[client-server]\n!includedir %s\n[mysqld]\ninnodb-buffer-pool-size=114294784\n' "$DW_T/d" > "$DW_T/my.cnf"
+printf '[mysqld]\ninnodb_buffer_pool_size = 1073741824\n' > "$DW_T/d/zz-raad-mysql.cnf"
+dw() { RAAD_LOG=/dev/null RAAD_MY_CNF="$DW_T/my.cnf" RAAD_MY_CNF_D="$DW_T/d" RAAD_MYSQLD_BIN="$DW_T/bin/mysqld" \
+    bash -c 'source modules/lib/common.sh; source modules/lib/my_cnf.sh; '"$1" 2>&1; }
+check "my_cnf: يكتشف أن قيمة cPanel تُلغي ملف رعد" '[[ "$(dw "mc_find_overridden; echo \${MC_OVERRIDDEN[*]}")" == "innodb_buffer_pool_size=114294784" ]]'
+dw "mc_ensure_wins" >/dev/null; dw "mc_ensure_wins" >/dev/null
+check "my_cnf: سطر !include واحد في آخر my.cnf مهما تكرر التطبيق" \
+    '[[ $(grep -cxF "!include $DW_T/d/zz-raad-mysql.cnf" "$DW_T/my.cnf") -eq 1 && "$(tail -n1 "$DW_T/my.cnf")" == "!include $DW_T/d/zz-raad-mysql.cnf" ]]'
+check "my_cnf: بعد السطر تسود قيمة رعد" '[[ -z "$(dw "mc_find_overridden; echo \${MC_OVERRIDDEN[*]}")" ]]'
+dw "mc_remove_include" >/dev/null
+check "my_cnf: إزالة السطر تترك بقية my.cnf كما كانت" '! grep -q "Raad" "$DW_T/my.cnf" && grep -qx "innodb-buffer-pool-size=114294784" "$DW_T/my.cnf"'
+rm -rf "$DW_T"
+check "uninstall --purge يزيل سطر رعد من my.cnf قبل حذف ملفه" \
+    '[[ $(grep -n "!include /etc/my" uninstall.sh | head -1 | cut -d: -f1) -lt $(grep -n "rm_path.*zz-raad-mysql.cnf" uninstall.sh | head -1 | cut -d: -f1) ]]'
 
 # 25.ب db_maintain.sh على عميل mysql وهمي — يسجّل كل استعلام ويرد بحسب ملفات الحالة
 DM=modules/db_tuner/db_maintain.sh
@@ -2075,7 +2235,7 @@ check "db_maintain.sh لا يعيد تشغيل MariaDB/MySQL أبداً" '! grep
 check "db_maintain في ALLOWED_SCRIPTS والمسار /api/db/maintain في Router وapi.js وindex.php" \
     'allowed_keys | grep -qx db_maintain && grep -q "/api/db/maintain" dashboard/backend/src/Router.php && grep -q "/api/db/maintain" dashboard/frontend/js/api.js && grep -q "/api/db/maintain" whm-plugin/index.php'
 check "maintain(): الفحص يُعاد بلا كاش قبل التحقق من الجدول (get(true) ثم maintainArgs)" \
-    'php -r "\$s = file_get_contents(\"dashboard/backend/src/Controllers/DbDiagnosticsController.php\"); \$m = substr(\$s, strpos(\$s, \"public function maintain(\")); \$g = strpos(\$m, \"get(true)\"); \$a = strpos(\$m, \"maintainArgs(\"); \$r = strpos(\$m, \"run(self::MAINTAIN_SCRIPT\"); exit(\$g !== false && \$g < \$a && \$a < \$r ? 0 : 1);"'
+    'php -r "\$s = file_get_contents(\"dashboard/backend/src/Controllers/DbDiagnosticsController.php\"); \$m = substr(\$s, strpos(\$s, \"public function maintain(\")); \$g = strpos(\$m, \"get(true)\"); \$a = strpos(\$m, \"maintainArgs(\"); \$r = strpos(\$m, \"run(\\\$script\"); exit(\$g !== false && \$g < \$a && \$a < \$r ? 0 : 1);"'
 check "الواجهة: درجة الصحة وفلتر المحاور وأزرار الإصلاح بسجل حي" \
     'for x in dd-score dd-cat-btn dd-fix runLiveJob dbMaintain; do grep -q "$x" dashboard/frontend/js/views/db-manager.js && grep -q "$x" whm-plugin/index.php || exit 1; done'
 check "جدول نهاية الدعم يغطي الإصدارات طويلة الأمد الحالية (MariaDB 10.11/11.4/11.8، MySQL 8.4)" \
@@ -2445,7 +2605,7 @@ rm -rf "$IN_T"
 check "cron: inputs_unchanged قبل do_apply، وتوليد كامل إجباري كل RAAD_NGINX_FULL_SYNC_SECS (300)" \
     'sed -n "/^    cron)/,/;;/p" "$NSH" | grep -q "inputs_unchanged || do_apply 1" && grep -q "FULL_SYNC_SECS=\"\${RAAD_NGINX_FULL_SYNC_SECS:-300}\"" "$NSH"'
 check "البصمة تُحفظ بعد التوليد الناجح فقط (مرتان: «مطابق» و«طُبِّق»)، لا بعد فشل nginx -t" \
-    '[[ $(sed -n "/^do_apply()/,/^}/p" "$NSH" | grep -c "remember_inputs \"\$inputs_fp\"") -eq 2 ]] && sed -n "/^do_apply()/,/^}/p" "$NSH" | awk "/nginx -t فشل/{f=1} f && /return 1/{exit} f && /remember_inputs/{bad=1} END{exit bad}"'
+    '[[ $(sed -n "/^do_apply()/,/^}/p" "$NSH" | grep -c "remember_inputs \"\$inputs_fp\"") -eq 2 ]] && sed -n "/^do_apply()/,/^}/p" "$NSH" | awk "/nginx -t فشل/{f=1} f && /return 1/{f=0; done=1} f && !done && /remember_inputs/{bad=1} END{exit bad}"'
 
 # مراقبة PHP-FPM من جداول المقابس (لا صفحة /fpm-status عبر HTTP على cPanel)
 SS_T=$(mktemp -d)
@@ -2630,12 +2790,13 @@ if command -v shellcheck >/dev/null 2>&1; then
     check "bin/raad: shellcheck بلا تحذيرات" 'shellcheck -S warning bin/raad >/dev/null 2>&1'
 fi
 RC_T=$(mktemp -d)
-mkdir -p "$RC_T/config" "$RC_T/data" "$RC_T/modules/webserver_composer" "$RC_T/modules/cache_manager" "$RC_T/modules/migrate" "$RC_T/dashboard/backend/src"
+mkdir -p "$RC_T/config" "$RC_T/data" "$RC_T/modules/webserver_composer" "$RC_T/modules/cache_manager" "$RC_T/modules/migrate" "$RC_T/modules/db_tuner" "$RC_T/dashboard/backend/src"
 cp -r modules/lib "$RC_T/modules/"; cp modules/cache_manager/cache_hosts.php "$RC_T/modules/cache_manager/"
 cp -r dashboard/backend/src/Services "$RC_T/dashboard/backend/src/"
 echo 9.9.9 > "$RC_T/VERSION"
 for s in webserver_composer/nginx_sync.sh webserver_composer/apply_pattern_nginx_apache.sh webserver_composer/apply_pattern_apache_only.sh \
-         cache_manager/cache_purge.sh cache_manager/wp_helper.sh migrate/migrate.sh; do
+         cache_manager/cache_purge.sh cache_manager/wp_helper.sh migrate/migrate.sh \
+         db_tuner/db_first_setup.sh db_tuner/db_tune.sh db_tuner/db_watch.sh; do
     printf '#!/usr/bin/env bash\necho "%s $*" >> "%s/calls"\necho "@@RAAD_BACKUP@@ /b /f" >&2; echo "stub-output"\n[[ -f "%s/fail" ]] && exit 1\nexit 0\n' "$s" "$RC_T" "$RC_T" > "$RC_T/modules/$s"
 done
 raadc() { RAAD_HOME="$RC_T" RAAD_INSTALL_DIR="$RC_T" RAAD_CLI_TEST=1 bash bin/raad "$@" 2>&1; }
@@ -2650,6 +2811,13 @@ check "raad migrate بلا --yes ⇒ خطة فقط" 'grep -qx "migrate/migrate.s
 check "raad migrate engintron --yes ⇒ run engintron --yes" 'grep -qx "migrate/migrate.sh run engintron --yes" "$RC_T/calls"'
 check "raad migrate --restore <dir> ⇒ restore" 'grep -qx "migrate/migrate.sh restore /opt/raad/backups/migrate-x" "$RC_T/calls"'
 check "raad migrate: خيار غير معروف مرفوض" '! raadc migrate --force >/dev/null'
+raadc db setup >/dev/null; raadc db setup --yes >/dev/null; RC_DB=$(raadc db reset)
+check "raad db setup ⇒ خطة فقط، ومع --yes تطبيق، وreset إزالة (بلا علامات النسخ)" \
+    'grep -qx "db_tuner/db_first_setup.sh plan" "$RC_T/calls" && grep -qx "db_tuner/db_first_setup.sh apply" "$RC_T/calls" && grep -qx "db_tuner/db_tune.sh --reset" "$RC_T/calls" && [[ "$RC_DB" != *@@RAAD_* ]]'
+raadc db watch >/dev/null; raadc db watch safe >/dev/null; raadc db watch undo >/dev/null
+check "raad db watch ⇒ status، والوضع والتراجع كما هما" \
+    'grep -qx "db_tuner/db_watch.sh status" "$RC_T/calls" && grep -qx "db_tuner/db_watch.sh safe" "$RC_T/calls" && grep -qx "db_tuner/db_watch.sh undo" "$RC_T/calls" && ! raadc db watch tick >/dev/null'
+check "raad db: خيار غير معروف مرفوض" '! raadc db setup --force >/dev/null && ! raadc db >/dev/null'
 raadc apply >/dev/null; raadc enable >/dev/null; raadc disable >/dev/null; raadc wp install a.test >/dev/null
 check "raad apply/enable/disable/wp ⇒ السكربتات نفسها التي تستعملها الواجهة" \
     'grep -qx "webserver_composer/nginx_sync.sh apply" "$RC_T/calls" && grep -qx "webserver_composer/apply_pattern_nginx_apache.sh " "$RC_T/calls" && grep -qx "webserver_composer/apply_pattern_apache_only.sh " "$RC_T/calls" && grep -qx "cache_manager/wp_helper.sh install a.test" "$RC_T/calls"'

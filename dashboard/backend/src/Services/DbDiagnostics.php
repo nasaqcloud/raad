@@ -43,6 +43,8 @@ final class DbDiagnostics
     public const SLOWLOG_MAX_ENTRIES = 20000;
     /** أنماط الاستعلامات المعروضة */
     public const SLOWLOG_TOP = 10;
+    /** أقصى طول معروض لنمط استعلام (بايت) */
+    public const PATTERN_MAX = 2000;
     /** الفحص الشامل: أقصى عدد جداول في كل قائمة (MyISAM، المجزّأة، بلا مفتاح، AUTO_INCREMENT) */
     public const AUDIT_LIST = 30;
     /** التجزئة: أدنى مساحة فارغة داخل الجدول (بايت) ونسبتها من حجمه */
@@ -65,6 +67,8 @@ final class DbDiagnostics
     public const OS_RESERVE_MB = 256;
     /** متوسط عملية PHP-FPM حين لا توجد عمليات حية لقياسها (MB) */
     public const FALLBACK_AVG_MB = 64;
+    /** عمليات fcgid المتوقعة لكل موقع إن لم يُضبط أي حد في Apache */
+    public const FCGID_GUESS_PER_SITE = 10;
     /** عمر أقصى لكاش «تشخيص PHP» يُقبل لاشتقاق ميزانية PHP منه (ث) */
     public const PHP_CACHE_MAX_AGE = 600;
 
@@ -107,6 +111,7 @@ final class DbDiagnostics
     private ?string $phpCacheFile;
     private ?string $mysqlBin;
     private string $defaultsFile;
+    private string $stateDir;
 
     /** @var callable|null fn(string $sql): ?array<int, array<int, ?string>> */
     private $sql;
@@ -138,6 +143,7 @@ final class DbDiagnostics
      *   php_cache_file   كاش «تشخيص PHP» لاشتقاق ميزانية PHP (null = المسار الافتراضي)
      *   mysql_bin        مسار عميل mysql (الافتراضي: بحث في المسارات المعتادة)
      *   defaults_file    الافتراضي /root/.my.cnf
+     *   state_dir        مجلد سجل التراجع وعيّنة الاستعلامات (الافتراضي data/ في مجلد رعد)
      */
     public function __construct(array $opts = [])
     {
@@ -151,8 +157,10 @@ final class DbDiagnostics
         $this->phpCacheFile    = array_key_exists('php_cache_file', $opts)
             ? ($opts['php_cache_file'] === null ? null : (string) $opts['php_cache_file'])
             : null;
+        $this->baseline        = is_array($opts['baseline'] ?? null) ? $opts['baseline'] : null;
         $this->mysqlBin        = isset($opts['mysql_bin']) ? (string) $opts['mysql_bin'] : null;
         $this->defaultsFile    = (string) ($opts['defaults_file'] ?? '/root/.my.cnf');
+        $this->stateDir        = (string) ($opts['state_dir'] ?? Paths::installDir() . '/data');
     }
 
 
@@ -236,10 +244,13 @@ final class DbDiagnostics
 
         $server   = $this->serverInfo($ver, $variables, $status);
         $settings = $this->settings($variables, $files['keys']);
-        $health   = $this->health($variables, $status);
+        $this->lastStatus = $status;
+        $windowed = $this->windowStatus($status);
+        $health   = $this->health($variables, $windowed ?? $status);
         $storage  = $this->storage($ver !== null);
         $wp       = $this->wordpress($ver !== null, $storage);
         $slowlog  = $this->slowlog($variables, $status);
+        $wpReport = $this->wpReport($ver !== null, $variables, $storage, $wp, $slowlog);
         $budget   = $this->budget($variables);
         $audit    = $this->audit($ver !== null, $variables, $storage);
 
@@ -250,8 +261,10 @@ final class DbDiagnostics
             'settings'     => $settings,
             'config_files' => $files['files'],
             'health'       => $health,
+            'window_hours' => $windowed !== null ? round((int) $windowed['uptime'] / 3600, 1) : null,
             'storage'      => $storage,
             'wordpress'    => $wp,
+            'wp_report'    => $wpReport,
             'slowlog'      => $slowlog,
             'budget'       => $budget,
             'audit'        => $audit,
@@ -273,6 +286,12 @@ final class DbDiagnostics
     private function note(string $n): void
     {
         $this->notes[] = $n;
+    }
+
+    /** هل يستطيع السيرفر تدوير السجلات؟ (بلا ذلك لا نقترح تشغيل سجل البطء) */
+    public function canRotateLogs(): bool
+    {
+        return @is_dir($this->p('/etc/logrotate.d'));
     }
 
     private function p(string $abs): string
@@ -330,6 +349,72 @@ final class DbDiagnostics
         }
         $v = reset($first);
         return $v === null ? null : (string) $v;
+    }
+
+    /** القيمة الحيّة لمفتاح واحد بلا تشخيص كامل، أو null إن لم يرد الخادم */
+    public function liveValue(string $key): ?string
+    {
+        if (!isset(DbTuning::KEYS[$key])) {
+            throw new \InvalidArgumentException($key);
+        }
+        $v = $this->query('SELECT @@GLOBAL.' . $key)[0][0] ?? null;
+        return $v === null || $v === '' ? null : (string) $v;
+    }
+
+    /** عدّادات تتراكم منذ الإقلاع، فطرح قياس سابق منها يعطي ما حدث بينهما */
+    public const WINDOW_COUNTERS = [
+        'uptime', 'questions', 'slow_queries', 'connections', 'aborted_connects', 'threads_created',
+        'innodb_buffer_pool_read_requests', 'innodb_buffer_pool_reads', 'innodb_os_log_written',
+        'key_read_requests', 'key_reads', 'created_tmp_tables', 'created_tmp_disk_tables',
+        'opened_tables', 'table_open_cache_misses', 'table_open_cache_hits',
+        'com_insert', 'com_update', 'com_delete', 'com_replace', 'select_full_join', 'select_range_check',
+        'sort_merge_passes', 'sort_scan', 'sort_range', 'table_locks_waited', 'table_locks_immediate',
+    ];
+    /** أقصى فرق مقبول بين ساعة السيرفر وعمر الخادم بين قياسين (ث) */
+    private const WINDOW_DRIFT = 300;
+
+    /** @var array<string, string> */
+    private array $lastStatus = [];
+    /** @var array{at: int, counters: array<string, int>}|null */
+    private ?array $baseline;
+
+    /** قياس يصلح أساساً لنافذة لاحقة (بعد collect) @return array{at: int, counters: array<string, int>}|null */
+    public function sample(): ?array
+    {
+        $c = [];
+        foreach (self::WINDOW_COUNTERS as $k) {
+            if (is_numeric($this->lastStatus[$k] ?? null)) {
+                $c[$k] = (int) $this->lastStatus[$k];
+            }
+        }
+        return ($c['uptime'] ?? 0) > 0 ? ['at' => $this->now, 'counters' => $c] : null;
+    }
+
+    /**
+     * الحالة منذ القياس الأساسي، أو null إن لم يصلح: أُعيد تشغيل الخادم بعده أو صُفّرت عدّاداته.
+     *
+     * @param array<string, string> $status
+     * @return array<string, string>|null
+     */
+    private function windowStatus(array $status): ?array
+    {
+        $base = $this->baseline['counters'] ?? null;
+        $up   = is_numeric($status['uptime'] ?? null) ? (int) $status['uptime'] : 0;
+        if (!is_array($base) || $up - (int) ($base['uptime'] ?? 0) < 60
+            || abs($up - (int) $base['uptime'] - ($this->now - (int) ($this->baseline['at'] ?? 0))) > self::WINDOW_DRIFT) {
+            return null;
+        }
+        foreach (self::WINDOW_COUNTERS as $k) {
+            if (!is_numeric($status[$k] ?? null)) {
+                continue;
+            }
+            $diff = (int) $status[$k] - (int) ($base[$k] ?? 0);
+            if ($diff < 0) {
+                return null;
+            }
+            $status[$k] = (string) $diff;
+        }
+        return $status;
     }
 
     /**
@@ -593,64 +678,67 @@ final class DbDiagnostics
     {
         $files = [];
         $keys  = [];
-        $seen  = [];
-        $stack = [self::MY_CNF];
-        while ($stack !== []) {
-            $rel = array_shift($stack);
-            $abs = $this->p($rel);
-            $real = @realpath($abs);
-            if ($real !== false && isset($seen[$real])) {
-                continue;   // دورة include
-            }
-            if ($real !== false) {
-                $seen[$real] = true;
-            }
-            if (!@is_file($abs) || !@is_readable($abs)) {
+        $reads = 0;
+        $this->readCnf(self::MY_CNF, $files, $keys, $reads, 0);
+        return ['files' => array_values($files), 'keys' => $keys];
+    }
+
+    /**
+     * الملف المُضمَّن يُقرأ **عند سطره** لا بعد نهاية الملف: في cPanel يسبق !includedir قسم [mysqld]،
+     * فتسود قيمة my.cnf على ملفاتنا. والملف قد يُقرأ مرتين (سطر !include الأخير الذي يضيفه رعد).
+     *
+     * @param array<string, array<string, mixed>> $files
+     * @param array<string, array{value: string, file: string}> $keys
+     */
+    private function readCnf(string $rel, array &$files, array &$keys, int &$reads, int $depth): void
+    {
+        $abs = $this->p($rel);
+        // العمق 10 حدّ mysqld نفسه، والعدد الكلي يوقف ملفات تُضمّن بعضها
+        if ($depth > 10 || ++$reads > 200 || !@is_file($abs) || !@is_readable($abs)) {
+            return;
+        }
+        $raw = @file_get_contents($abs, false, null, 0, 1048576);
+        if (!is_string($raw)) {
+            return;
+        }
+        $this->bytesRead += strlen($raw);
+        $parsed = self::parseCnf($raw);
+        $files[$rel] ??= ['path' => $rel, 'keys' => count($parsed['keys']), 'is_raad' => $rel === self::RAAD_CNF];
+        foreach ($parsed['order'] as $item) {
+            if (isset($item['key'])) {
+                $keys[$item['key']] = ['value' => $item['value'], 'file' => $rel];
                 continue;
             }
-            $raw = @file_get_contents($abs, false, null, 0, 1048576);
-            if (!is_string($raw)) {
+            if (!$item['dir']) {
+                $this->readCnf($item['path'], $files, $keys, $reads, $depth + 1);
                 continue;
             }
-            $this->bytesRead += strlen($raw);
-            $parsed   = self::parseCnf($raw);
-            $files[]  = ['path' => $rel, 'keys' => count($parsed['keys']), 'is_raad' => $rel === self::RAAD_CNF];
-            foreach ($parsed['keys'] as $k => $v) {
-                $keys[$k] = ['value' => $v, 'file' => $rel];
+            $dir  = $this->p($item['path']);
+            $ents = @is_dir($dir) ? @scandir($dir) : false;
+            if ($ents === false) {
+                continue;
             }
-            // الملفات المُضمَّنة تُقرأ بعد الملف الحالي وقبل بقية الطابور (ترتيب mysqld)
-            $inject = [];
-            foreach ($parsed['includes'] as $inc) {
-                if ($inc['dir']) {
-                    $dir  = $this->p($inc['path']);
-                    $ents = @is_dir($dir) ? @scandir($dir) : false;
-                    if ($ents === false) {
-                        continue;
-                    }
-                    sort($ents, SORT_STRING);
-                    foreach ($ents as $e) {
-                        if (str_ends_with($e, '.cnf')) {
-                            $inject[] = rtrim($inc['path'], '/') . '/' . $e;
-                        }
-                    }
-                } else {
-                    $inject[] = $inc['path'];
+            sort($ents, SORT_STRING);
+            foreach ($ents as $e) {
+                if (str_ends_with($e, '.cnf')) {
+                    $this->readCnf(rtrim($item['path'], '/') . '/' . $e, $files, $keys, $reads, $depth + 1);
                 }
             }
-            array_splice($stack, 0, 0, $inject);
         }
-        return ['files' => $files, 'keys' => $keys];
     }
 
     /**
      * تحليل ملف my.cnf: مفاتيح أقسام الخادم فقط + أسطر !include/!includedir.
      *
-     * @return array{keys: array<string, string>, includes: array<int, array{path: string, dir: bool}>}
+     * order: المفاتيح والتضمينات كما وردت سطراً سطراً (الترتيب يحدد من يسود).
+     *
+     * @return array{keys: array<string, string>, includes: array<int, array{path: string, dir: bool}>, order: array<int, array<string, mixed>>}
      */
     public static function parseCnf(string $raw): array
     {
         $keys     = [];
         $includes = [];
+        $order    = [];
         $sec      = '';
         foreach (explode("\n", str_replace("\r\n", "\n", $raw)) as $line) {
             $line = trim($line);
@@ -659,9 +747,9 @@ final class DbDiagnostics
             }
             if ($line[0] === '!') {
                 if (preg_match('/^!includedir\s+(\S+)/', $line, $m)) {
-                    $includes[] = ['path' => rtrim($m[1], '/'), 'dir' => true];
+                    $includes[] = $order[] = ['path' => rtrim($m[1], '/'), 'dir' => true];
                 } elseif (preg_match('/^!include\s+(\S+)/', $line, $m)) {
-                    $includes[] = ['path' => $m[1], 'dir' => false];
+                    $includes[] = $order[] = ['path' => $m[1], 'dir' => false];
                 }
                 continue;
             }
@@ -680,8 +768,9 @@ final class DbDiagnostics
                 continue;
             }
             $keys[$k] = $v === null ? '1' : trim(trim($v), "\"'");
+            $order[]  = ['key' => $k, 'value' => $keys[$k]];
         }
-        return ['keys' => $keys, 'includes' => $includes];
+        return ['keys' => $keys, 'includes' => $includes, 'order' => $order];
     }
 
     /**
@@ -1166,12 +1255,21 @@ final class DbDiagnostics
      */
     private function auditUsers(string $hostname): array
     {
-        // MariaDB < 10.4 تحفظ البصمة في Password؛ MySQL 5.7+ لا عمود Password
+        // MariaDB < 10.4 تحفظ البصمة في Password؛ MySQL 5.7+ لا عمود Password.
+        // العمود الأخير: صف لا يمكن الدخول به أصلاً — دور (PUBLIC في MariaDB 10.11+) أو حساب مقفل
+        // (أدوار MySQL 8). بلا كلمة سر بطبيعته، وليس ثغرة.
         $before = count($this->notes);
-        $rows = $this->query('SELECT User, Host, plugin, authentication_string, Password FROM mysql.user');
-        if ($rows === null) {
-            array_splice($this->notes, $before);   // الفشل متوقّع على MySQL 5.7+ — ليس ملاحظة للمستخدم
-            $rows = $this->query('SELECT User, Host, plugin, authentication_string FROM mysql.user');
+        $rows   = null;
+        foreach ([
+            'SELECT User, Host, plugin, authentication_string, Password, is_role FROM mysql.user',
+            "SELECT User, Host, plugin, authentication_string, '', account_locked FROM mysql.user",
+            'SELECT User, Host, plugin, authentication_string FROM mysql.user',
+        ] as $sql) {
+            array_splice($this->notes, $before);   // فشل المحاولة السابقة متوقّع بحسب الإصدار — ليس ملاحظة للمستخدم
+            $rows = $this->query($sql);
+            if ($rows !== null) {
+                break;
+            }
         }
         if (!is_array($rows)) {
             $this->note(Lang::t('تعذّرت قراءة mysql.user — فحص أمان الحسابات غير متاح (يحتاج صلاحية root)'));
@@ -1185,6 +1283,9 @@ final class DbDiagnostics
             $host = (string) ($r[1] ?? '');
             $plugin = strtolower((string) ($r[2] ?? ''));
             $hash = (string) ($r[3] ?? '') . (string) ($r[4] ?? '');
+            if (strtoupper((string) ($r[5] ?? '')) === 'Y') {
+                continue;   // دور أو حساب مقفل
+            }
             if ($user === '') {
                 $out['anonymous'][] = $host;
                 continue;
@@ -1357,6 +1458,30 @@ final class DbDiagnostics
         return $out;
     }
 
+    /**
+     * تقرير ووردبريس والتنظيف الاختياري (قراءة فقط) — أي عطل فيه لا يُسقط بقية التشخيص.
+     *
+     * @param array<string, string> $v
+     * @param array<string, mixed> $storage
+     * @param array<string, mixed> $wp
+     * @param array<string, mixed> $slowlog
+     * @return array<string, mixed>
+     */
+    private function wpReport(bool $online, array $v, array $storage, array $wp, array $slowlog): array
+    {
+        if (!$online || ($storage['skipped'] ?? false) === true) {
+            return ['available' => false];
+        }
+        try {
+            return (new DbWpReport(fn (string $q): ?array => $this->query($q), [
+                'root' => $this->root, 'now' => $this->now, 'state_dir' => $this->stateDir,
+            ]))->collect($v, $wp, $slowlog);
+        } catch (\Throwable $e) {
+            $this->note(Lang::t('تعذّر بناء تقرير ووردبريس: {0}', $e->getMessage()));
+            return ['available' => false];
+        }
+    }
+
     // ── سجل الاستعلامات البطيئة ─────────────────────────────────────────────
 
     /**
@@ -1369,6 +1494,10 @@ final class DbDiagnostics
         $on   = isset($v['slow_query_log']) && self::normalize($v['slow_query_log']) === '1';
         $lqt  = isset($v['long_query_time']) && is_numeric($v['long_query_time']) ? (float) $v['long_query_time'] : null;
         $path = $v['slow_query_log_file'] ?? null;
+        // MariaDB يعيد اسماً بلا مسار حين لا يُضبط صراحة: هو داخل datadir
+        if (is_string($path) && $path !== '' && $path[0] !== '/' && ($v['datadir'] ?? '') !== '') {
+            $path = rtrim((string) $v['datadir'], '/') . '/' . (str_starts_with($path, './') ? substr($path, 2) : $path);
+        }
         $out  = [
             'enabled'         => $on,
             'long_query_time' => $lqt,
@@ -1424,17 +1553,33 @@ final class DbDiagnostics
         $patterns  = [];
         $cur       = null;
         $sqlBuf    = '';
-        $flush = static function () use (&$cur, &$sqlBuf, &$patterns, &$entries): void {
+        $sites     = [];     // القاعدة → النمط → أرقامه
+        $lastDb    = null;   // MySQL يكتب «use db» مرة واحدة ما دامت القاعدة لم تتغيّر
+        $writes    = [];     // القاعدة → خيار ووردبريس → مرات كتابته
+        $flush = static function () use (&$cur, &$sqlBuf, &$patterns, &$entries, &$sites, &$lastDb, &$writes): void {
             if ($cur === null) {
                 return;
             }
             $sql = trim($sqlBuf);
             if ($sql !== '') {
+                $cur['db'] ??= $lastDb;
+                $lastDb = $cur['db'];
+                $cur['db'] = $cur['db'] === '' ? null : $cur['db'];
                 $norm = self::normalizeQuery($sql);
                 $key  = md5($norm);
+                $hint = WpQueryHints::source($sql);
+                if ($cur['db'] !== null) {
+                    $sites[$cur['db']][$key] ??= ['pattern' => $norm, 'count' => 0, 'total_time_s' => 0.0, 'hint' => $hint];
+                    $sites[$cur['db']][$key]['count']++;
+                    $sites[$cur['db']][$key]['total_time_s'] += $cur['time'];
+                    $opt = WpQueryHints::optionWritten($sql);
+                    if ($opt !== null) {
+                        $writes[$cur['db']][$opt] = ($writes[$cur['db']][$opt] ?? 0) + 1;
+                    }
+                }
                 if (!isset($patterns[$key])) {
                     $patterns[$key] = ['pattern' => $norm, 'count' => 0, 'total_time_s' => 0.0, 'max_time_s' => 0.0,
-                                       'rows_examined' => 0, 'rows_sent' => 0, 'databases' => []];
+                                       'rows_examined' => 0, 'rows_sent' => 0, 'databases' => [], 'hint' => $hint];
                 }
                 $p = &$patterns[$key];
                 $p['count']++;
@@ -1467,8 +1612,9 @@ final class DbDiagnostics
                 continue;
             }
             if (str_starts_with($line, '# Thread_id:') || str_starts_with($line, '# Schema:')) {
-                if ($cur !== null && preg_match('/Schema:\s*(\S+)/', $line, $m) && $m[1] !== '') {
-                    $cur['db'] = $m[1];
+                // MariaDB تكتب الحقل فارغاً لاتصال بلا قاعدة: «Schema:   QC_hit: No» — ليست قاعدة اسمها QC_hit
+                if ($cur !== null && str_contains($line, 'Schema:')) {
+                    $cur['db'] = preg_match('/Schema: (\S+)/', $line, $m) ? $m[1] : '';
                 }
                 continue;
             }
@@ -1495,7 +1641,7 @@ final class DbDiagnostics
             }
             $t = ltrim($line);
             if (preg_match('/^(use\s|SET\s+timestamp|SET\s+NAMES|\/\*)/i', $t)) {
-                if (preg_match('/^use\s+`?([A-Za-z0-9_$]+)`?/i', $t, $m)) {
+                if (preg_match('/^use\s+`?([A-Za-z0-9_$-]+)`?/i', $t, $m)) {
                     $cur['db'] = $m[1];
                 }
                 continue;
@@ -1525,7 +1671,30 @@ final class DbDiagnostics
             'truncated'  => $truncated,
             'by_count'   => array_slice($byCount, 0, self::SLOWLOG_TOP),
             'by_time'    => array_slice($byTime, 0, self::SLOWLOG_TOP),
+            'by_site'    => self::slowBySite($sites),
+            'option_writes' => $writes,
         ];
+    }
+
+    /**
+     * مجموع كل قاعدة وأثقل أنماطها — القاعدة الأثقل زمناً أولاً.
+     *
+     * @param array<string, array<string, array{pattern: string, count: int, total_time_s: float, hint: ?string}>> $sites
+     * @return array<int, array<string, mixed>>
+     */
+    private static function slowBySite(array $sites): array
+    {
+        $out = [];
+        foreach ($sites as $db => $rows) {
+            $rows = array_values($rows);
+            usort($rows, static fn (array $a, array $b): int => $b['total_time_s'] <=> $a['total_time_s']);
+            $out[] = ['database' => (string) $db, 'count' => array_sum(array_column($rows, 'count')),
+                      'total_time_s' => round(array_sum(array_column($rows, 'total_time_s')), 3),
+                      'top' => array_map(static fn (array $r): array => ['total_time_s' => round($r['total_time_s'], 3)] + $r,
+                          array_slice($rows, 0, 3))];
+        }
+        usort($out, static fn (array $a, array $b): int => $b['total_time_s'] <=> $a['total_time_s']);
+        return array_slice($out, 0, self::WP_MAX_SITES);
     }
 
     /** تطبيع استعلام: الثوابت والنصوص وقوائم IN → ? ، والمسافات → واحدة */
@@ -1533,13 +1702,23 @@ final class DbDiagnostics
     {
         $s = preg_replace('/\s+/', ' ', trim($sql)) ?? $sql;
         $s = rtrim($s, ';');
-        $s = preg_replace("/'(?:[^'\\\\]|\\\\.)*'/", '?', $s) ?? $s;
-        $s = preg_replace('/"(?:[^"\\\\]|\\\\.)*"/', '?', $s) ?? $s;
+        // كميات تملّكية (++/*+): نص طويل (مقال كامل) كان يتجاوز حد PCRE فيُعاد الاستعلام بقيمه كما هي
+        $s = preg_replace("/'(?:[^'\\\\]++|\\\\.)*+'/s", '?', $s) ?? '?';
+        $s = preg_replace('/"(?:[^"\\\\]++|\\\\.)*+"/s', '?', $s) ?? '?';
+        // نص بلا إغلاق (سطر مقطوع في السجل): كل ما بعد علامة التنصيص قيمة لا تُعرض
+        $s = preg_replace('/[\'"].*$/s', '?…', $s) ?? '?';
         $s = preg_replace('/\b0x[0-9a-fA-F]+\b/', '?', $s) ?? $s;
         $s = preg_replace('/(?<![A-Za-z0-9_$.])-?\d+(?:\.\d+)?/', '?', $s) ?? $s;
         $s = preg_replace('/\bIN\s*\(\s*\?(?:\s*,\s*\?)*\s*\)/i', 'IN (?)', $s) ?? $s;
         $s = preg_replace('/(\(\s*\?(?:\s*,\s*\?)+\s*\))(\s*,\s*\(\s*\?(?:\s*,\s*\?)+\s*\))+/', '$1', $s) ?? $s;
-        return trim($s);
+        $s = trim($s);
+        return self::cut($s, self::PATTERN_MAX);
+    }
+
+    /** يقص نصاً عند حد بالبايت بلا كسر حرف UTF-8 (mbstring ليست في كل تثبيت PHP) */
+    public static function cut(string $s, int $max): string
+    {
+        return strlen($s) <= $max ? $s : (preg_replace('/[\xC0-\xFF][\x80-\xBF]*$/', '', substr($s, 0, $max)) ?? '') . '…';
     }
 
     // ── ميزانية الذاكرة عبر السيرفر كله ────────────────────────────────────
@@ -1555,7 +1734,10 @@ final class DbDiagnostics
         $mem     = $this->readMeminfo();
         $memTotal = isset($mem['MemTotal']) ? (int) round($mem['MemTotal'] / 1024) : 0;
         $procs   = $this->procRss();
-        $php     = $this->phpWorstCase();
+        $php     = $this->phpWorstCase($procs);
+        $fcgid   = $this->fcgidWorstCase($procs);
+        $phpMb   = round($php['worst_mb'] + $fcgid['worst_mb'], 1);
+        $otherMb = $procs['other'];
 
         $globalBytes = 0;
         $globalParts = [];
@@ -1576,19 +1758,23 @@ final class DbDiagnostics
         $mysqlMb   = round($globalMb + $connMb, 1);
         $apacheMb  = $procs['apache'];
         $nginxMb   = $procs['nginx'];
-        $committed = $php['worst_mb'] + $apacheMb + $nginxMb + $mysqlMb + self::OS_RESERVE_MB;
+        $committed = $phpMb + $apacheMb + $nginxMb + $mysqlMb + $otherMb + self::OS_RESERVE_MB;
         $free      = round($memTotal - $committed, 1);
 
         return [
             'mem_total_mb'        => $memTotal,
             'mem_available_mb'    => isset($mem['MemAvailable']) ? (int) round($mem['MemAvailable'] / 1024) : null,
-            'php_worst_mb'        => $php['worst_mb'],
-            'php_source'          => $php['source'],
+            'php_worst_mb'        => $phpMb,
+            'php_source'          => $fcgid['source'] === null ? $php['source']
+                                     : ($php['worst_mb'] > 0 ? $php['source'] . '+' : '') . $fcgid['source'],
+            'php_fcgid_mb'        => $fcgid['worst_mb'],
+            'php_fcgid_max'       => $fcgid['max'],
             'php_pools'           => $php['pools'],
             'php_max_children'    => $php['max_children'],
             'php_avg_rss_mb'      => $php['avg_rss_mb'],
             'apache_rss_mb'       => $apacheMb,
             'nginx_rss_mb'        => $nginxMb,
+            'other_rss_mb'        => $otherMb,
             'mysql_rss_mb'        => $procs['mysql'],
             'mysql_global_mb'     => $globalMb,
             'mysql_global_parts'  => $globalParts,
@@ -1599,7 +1785,7 @@ final class DbDiagnostics
             'committed_mb'        => round($committed, 1),
             'free_mb'             => $free,
             'used_pct'            => $memTotal > 0 ? round($committed / $memTotal * 100, 1) : null,
-            'note'                => Lang::t('أسوأ حالة: كل عمليات PHP-FPM وكل اتصالات MariaDB مشغولة في اللحظة نفسها'),
+            'note'                => Lang::t('أسوأ حالة: كل عمليات PHP وكل اتصالات MariaDB مشغولة في اللحظة نفسها'),
         ];
     }
 
@@ -1623,12 +1809,15 @@ final class DbDiagnostics
 
     /**
      * RSS الحالي بالميغابايت لكل نوع عملية (php/apache/nginx/mysql) + متوسط عملية PHP.
+     * fcgid = عمليات php-cgi (‏mod_fcgid)، وother = كل ما عداها (Valkey، برق، SpamAssassin…) بذاكرته
+     * الخاصة وحدها حتى لا تُحسب المكتبات المشتركة مرات.
      *
      * @return array<string, float>
      */
     private function procRss(): array
     {
-        $out = ['php' => 0.0, 'apache' => 0.0, 'nginx' => 0.0, 'mysql' => 0.0, 'php_procs' => 0.0];
+        $out = ['php' => 0.0, 'apache' => 0.0, 'nginx' => 0.0, 'mysql' => 0.0, 'php_procs' => 0.0,
+                'fcgid' => 0.0, 'fcgid_procs' => 0.0, 'other' => 0.0];
         $dir = $this->p('/proc');
         $ents = @is_dir($dir) ? @scandir($dir) : false;
         if ($ents === false) {
@@ -1642,19 +1831,29 @@ final class DbDiagnostics
             if (!is_string($cmd) || $cmd === '') {
                 continue;
             }
-            $info = PhpDiagnostics::classify(trim(str_replace("\0", ' ', $cmd)));
-            if ($info === null || !isset($out[$info['kind']])) {
-                continue;
+            $cmd  = trim(str_replace("\0", ' ', $cmd));
+            $info = PhpDiagnostics::classify($cmd);
+            $argv0 = strtok($cmd, ' ') ?: '';
+            $kind = basename($argv0) === 'php-cgi' && !str_starts_with($argv0, '/usr/local/cpanel/')
+                ? 'fcgid' : ($info['kind'] ?? 'other');
+            if (!isset($out[$kind])) {
+                $kind = 'other';
             }
             $raw = @file_get_contents("{$dir}/{$e}/status", false, null, 0, 8192);
-            $kb  = (is_string($raw) && preg_match('/^VmRSS:\s+(\d+)\s*kB/mi', $raw, $m)) ? (int) $m[1] : 0;
-            $out[$info['kind']] += $kb / 1024;
-            if ($info['kind'] === 'php' && $info['master'] === false) {
+            $raw = is_string($raw) ? $raw : '';
+            $kb  = preg_match('/^VmRSS:\s+(\d+)\s*kB/mi', $raw, $m) ? (int) $m[1] : 0;
+            if ($kind === 'other' && preg_match('/^RssAnon:\s+(\d+)\s*kB/mi', $raw, $m)) {
+                $kb = (int) $m[1];
+            }
+            $out[$kind] += $kb / 1024;
+            if ($kind === 'fcgid') {
+                $out['fcgid_procs']++;
+            } elseif ($kind === 'php' && $info !== null && $info['master'] === false) {
                 $out['php_procs']++;
             }
         }
         foreach ($out as $k => $val) {
-            $out[$k] = $k === 'php_procs' ? $val : round($val, 1);
+            $out[$k] = str_ends_with($k, '_procs') ? $val : round($val, 1);
         }
         return $out;
     }
@@ -1663,9 +1862,10 @@ final class DbDiagnostics
      * أسوأ حالة PHP-FPM: مجموع (max_children × متوسط العملية) لكل الـ pools.
      * المصدر: كاش «تشخيص PHP» إن كان حديثاً، وإلا مسح ملفات الـ pools + /proc.
      *
+     * @param array<string, float> $procs
      * @return array{worst_mb: float, source: string, pools: int, max_children: int, avg_rss_mb: float}
      */
-    private function phpWorstCase(): array
+    private function phpWorstCase(array $procs): array
     {
         $cache = $this->phpCacheFile;
         if ($cache !== null && @is_file($cache)) {
@@ -1707,7 +1907,6 @@ final class DbDiagnostics
             $pools++;
             $mc += preg_match('/^\s*pm\.max_children\s*=\s*(\d+)/mi', $raw, $m) ? (int) $m[1] : 5;
         }
-        $procs = $this->procRss();
         $avg   = $procs['php_procs'] > 0 ? round($procs['php'] / $procs['php_procs'], 1) : (float) self::FALLBACK_AVG_MB;
         if ($avg <= 0) {
             $avg = (float) self::FALLBACK_AVG_MB;
@@ -1716,6 +1915,68 @@ final class DbDiagnostics
             return ['worst_mb' => round($procs['php'], 1), 'source' => 'proc_only', 'pools' => 0, 'max_children' => 0, 'avg_rss_mb' => $avg];
         }
         return ['worst_mb' => round($mc * $avg, 1), 'source' => 'pool_scan', 'pools' => $pools, 'max_children' => $mc, 'avg_rss_mb' => $avg];
+    }
+
+    /**
+     * أسوأ حالة PHP عبر mod_fcgid (مواقع بلا PHP-FPM): عدد العمليات المسموح × متوسط العملية.
+     * بلا هذا تظهر ذاكرة PHP صفراً على سيرفر كل مواقعه fcgid، فيُقترح لقاعدة البيانات ما ليس متاحاً.
+     *
+     * العدد: أصغر حدود FcgidMaxProcesses وFcgidMaxProcessesPerClass × المواقع وMaxRequestWorkers.
+     * إن لم يُضبط أي حد لـ fcgid فالافتراضي 1000 لا معنى له، فنقدّر من العمليات الحالية وعدد المواقع.
+     *
+     * @param array<string, float> $procs
+     * @return array{worst_mb: float, max: int, source: ?string}
+     */
+    private function fcgidWorstCase(array $procs): array
+    {
+        $none = ['worst_mb' => 0.0, 'max' => 0, 'source' => null];
+        $live = (int) ($procs['fcgid_procs'] ?? 0);
+        $head = function (string $abs, int $max): string {
+            $raw = @is_file($abs) ? @file_get_contents($abs, false, null, 0, $max) : false;
+            $this->bytesRead += is_string($raw) ? strlen($raw) : 0;
+            return is_string($raw) ? $raw : '';
+        };
+        $sites = 0;
+        if (preg_match('/^\S+:\s*fcgi\s*$/m', $head($this->p('/etc/cpanel/ea4/php.conf'), 65536))) {
+            foreach (PhpDiagnostics::parseUserdataDomains($head($this->p('/etc/userdatadomains'), 8388608)) as $r) {
+                if (in_array($r['type'], ['main', 'addon', 'sub'], true) && preg_match('/^[a-z0-9.-]+$/i', $r['domain'])
+                    && (@glob($this->p('/opt/cpanel/ea-php*/root/etc/php-fpm.d/') . $r['domain'] . '.conf') ?: []) === []) {
+                    $sites++;
+                }
+            }
+        }
+        if ($live === 0 && $sites === 0) {
+            return $none;
+        }
+        $conf = ['FcgidMaxProcesses' => null, 'FcgidMaxProcessesPerClass' => null, 'MaxRequestWorkers' => null];
+        $globs = ['/etc/apache2/conf/httpd.conf', '/etc/apache2/conf.modules.d/*.conf', '/etc/apache2/conf.d/*.conf',
+                  '/etc/apache2/conf.d/includes/*.conf'];
+        foreach ($globs as $g) {
+            foreach (@glob($this->p($g)) ?: [] as $f) {
+                $raw = $head($f, 65536);
+                foreach (array_keys($conf) as $k) {
+                    if (preg_match_all('/^[ \t]*' . $k . '[ \t]+(\d+)/mi', $raw, $m) > 0) {
+                        $conf[$k] = (int) end($m[1]);
+                    }
+                }
+            }
+        }
+        $limits = [$conf['FcgidMaxProcesses'] ?? 1000];
+        if ($sites > 0) {
+            $limits[] = ($conf['FcgidMaxProcessesPerClass'] ?? 100) * $sites;
+        }
+        if ($conf['MaxRequestWorkers'] !== null && $conf['MaxRequestWorkers'] > 0) {
+            $limits[] = $conf['MaxRequestWorkers'];
+        }
+        $known = $conf['FcgidMaxProcesses'] !== null || $conf['FcgidMaxProcessesPerClass'] !== null;
+        $max   = min($limits);
+        if (!$known) {
+            $max = min($max, max(2 * $live, self::FCGID_GUESS_PER_SITE * max(1, $sites)));
+        }
+        $max = max($max, $live);
+        // عمليات fcgid الخاملة صغيرة: المتوسط الحالي لا ينزل بالتقدير عن الافتراضي
+        $avg = max((float) self::FALLBACK_AVG_MB, $live > 0 ? $procs['fcgid'] / $live : 0.0);
+        return ['worst_mb' => round($max * $avg, 1), 'max' => $max, 'source' => $known ? 'fcgid_limit' : 'fcgid_estimate'];
     }
 
     private static function clip(string $s): string

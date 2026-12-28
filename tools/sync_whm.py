@@ -114,6 +114,8 @@ db_api = (
     "        getDbDiagnostics:   (refresh = false) => apiFetch('GET', `/api/db/diagnostics${refresh ? '?refresh=1' : ''}`),\n"
     "        getDbSuggest:       () => apiFetch('GET', '/api/db/suggest'),\n"
     "        dbMaintain:         (body) => apiFetch('POST', '/api/db/maintain', body),\n"
+    "        getDbWatch:         () => apiFetch('GET', '/api/db/watch'),\n"
+    "        setDbWatch:         (body) => apiFetch('POST', '/api/db/watch', body),\n"
     "        applyDbTune:        (body) => apiFetch('POST', '/api/db/tune', body),\n"
     "        setDbSlowlog:       (action, seconds) => apiFetch('POST', '/api/db/slowlog',\n"
     "            action === 'on' ? { action, seconds } : { action }),\n"
@@ -122,6 +124,11 @@ sys_api = (
     "        // جاهزية النشر العام: فحص التوافق، مفتاح الأنماط التجريبية، التحقق من التحديثات\n"
     "        getCompat:          () => apiFetch('GET',  '/api/system/compat'),\n"
     "        setExperimental:    (enabled) => apiFetch('POST', '/api/system/experimental', { enabled }),\n"
+    "        selfUpdate:         (action) => apiFetch('POST', '/api/system/update', { action, async: true }),\n"
+    "        // البرامج: المثبَّت وإصداره + إضافات Apache وPHP الأساسية\n"
+    "        getStackStatus:     () => apiFetch('GET', '/api/stack/status'),\n"
+    "        getEssentials:      (profile, items = []) => apiFetch('GET', `/api/stack/essentials?profile=${encodeURIComponent(profile)}${items.length ? `&items=${encodeURIComponent(items.join(','))}` : ''}`),\n"
+    "        essentialsAction:   (body) => apiFetch('POST', '/api/stack/essentials', { ...body, async: true }),\n"
     "        getUpdateInfo:      (refresh = false) => apiFetch('GET', `/api/system/update${refresh ? '?refresh=1' : ''}`),\n"
 )
 maint_api = (

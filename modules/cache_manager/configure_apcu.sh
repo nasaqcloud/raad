@@ -4,7 +4,7 @@
 #  ضبط APCu فعلياً (كان مُدرَجاً في الوصف التسويقي فقط دون سكربت ضبط حقيقي)
 #  الاستخدام: configure_apcu.sh [php_version|auto]
 #
-#  AUDIT §5.1: APCu مذكورة في "الكاش الخماسي" لكن install_extensions.sh كان
+#  AUDIT §5.1: APCu مذكورة في "الكاش الخماسي" لكن مثبّت الإضافات القديم كان
 #  يثبّتها فقط كامتداد بدون أي ضبط فعلي لـ apc.shm_size أو apc.enable_cli.
 # ══════════════════════════════════════════════════════════════════════════════
 set -euo pipefail
@@ -42,7 +42,7 @@ apply_for_version() {
     local ext_dir_check
     ext_dir_check=$("${php_root}/root/usr/bin/php" -m 2>/dev/null | grep -ix apcu || true)
     if [[ -z "$ext_dir_check" ]]; then
-        log_warn "PHP ${ver}: امتداد APCu غير مثبَّت — شغّل install_extensions.sh ${ver} apcu أولاً"
+        log_warn "PHP ${ver}: امتداد APCu غير مثبَّت — لا حزمة له في مستودع cPanel، ثبّته من WHM ⇐ Module Installers (PECL)"
         return 0
     fi
 

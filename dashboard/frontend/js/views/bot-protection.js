@@ -181,7 +181,8 @@ function updateSummary(data) {
     else if (pct >= 70) level = t('عالي');
     else if (pct >= 50) level = t('متوسط');
 
-    el('bp-level').textContent = level;
+    // «أقصى حماية» لفئات لا يطبّقها Nginx مُضلِّلة
+    el('bp-level').textContent = data.effective && data.effective.applied !== true ? t('غير مطبّقة') : level;
 }
 
 function bindMasterControls(container, categories) {

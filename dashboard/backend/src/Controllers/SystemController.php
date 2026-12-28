@@ -7,6 +7,8 @@ namespace Raad\Controllers;
 use Raad\ApiException;
 use Raad\Services\Compatibility;
 use Raad\Services\DB;
+use Raad\Services\JobRunner;
+use Raad\Services\CommandRunner;
 use Raad\Services\Lang;
 use Raad\Services\UpdateCheck;
 
@@ -179,6 +181,43 @@ class SystemController
     {
         $refresh = (string) ($request['refresh'] ?? '') === '1';
         return (new UpdateCheck())->get($refresh);
+    }
+
+    /** وسائط self_update.sh لكل إجراء. بلا --force أبدًا: تجاوز الرفض من الطرفية فقط */
+    public const UPDATE_ARGS = [
+        'update'    => ['update', '--no-db-setup', '--no-ea-setup'],
+        'reinstall' => ['reinstall', '--no-db-setup', '--no-ea-setup'],
+        'rollback'  => ['rollback'],
+    ];
+
+    /**
+     * POST /api/system/update {action: update|reinstall|rollback} — مهمة خلفية
+     *
+     * @param array<string, mixed> $request
+     * @return array<string, mixed>
+     */
+    public function updateAction(array $request): array
+    {
+        $action = $request['_body']['action'] ?? null;
+        if (!is_string($action) || !isset(self::UPDATE_ARGS[$action])) {
+            throw new \InvalidArgumentException('action must be update, reinstall or rollback');
+        }
+        $info = (new UpdateCheck())->get();
+        if ($action === 'rollback' ? !$info['can_rollback'] : $info['dev_build']) {
+            throw new \InvalidArgumentException($action === 'rollback'
+                ? Lang::t('لا توجد نسخة سابقة محفوظة')
+                : Lang::t('هذه نسخة تطوير فيها ما لم يُنشر بعد، وتحديثها من الموقع يمحوه.'));
+        }
+        $label = match ($action) {
+            'update'    => Lang::t('تحديث رعد'),
+            'reinstall' => Lang::t('إعادة تثبيت رعد'),
+            default     => Lang::t('العودة إلى النسخة السابقة من رعد'),
+        };
+        $args = self::UPDATE_ARGS[$action];
+        $job  = (new JobRunner(new CommandRunner($this->db), $this->db))->startSequence($label, [[
+            'script_key' => 'raad_self_update', 'allowed_args' => $args, 'args' => $args, 'label' => $label,
+        ]]);
+        return ['async' => true, 'success' => true, 'job' => $job];
     }
 
     private function experimentalEnabled(): bool

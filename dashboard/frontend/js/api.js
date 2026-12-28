@@ -49,6 +49,7 @@ export const API = {
     // جاهزية النشر العام: فحص التوافق، مفتاح الأنماط التجريبية، التحقق من التحديثات
     getCompat:          () => apiFetch('GET',  '/api/system/compat'),
     setExperimental:    (enabled) => apiFetch('POST', '/api/system/experimental', { enabled }),
+    selfUpdate:         (action) => apiFetch('POST', '/api/system/update', { action, async: true }),
     getUpdateInfo:      (refresh = false) => apiFetch('GET', `/api/system/update${refresh ? '?refresh=1' : ''}`),
 
     // Status — صفحة الحالة والعمليات
@@ -57,6 +58,9 @@ export const API = {
     runStatusTool:     (tool)              => apiFetch('POST', '/api/status/tool', { tool }),
 
     // Stack
+    getStackStatus:   () => apiFetch('GET', '/api/stack/status'),
+    getEssentials:    (profile, items = []) => apiFetch('GET', `/api/stack/essentials?profile=${encodeURIComponent(profile)}${items.length ? `&items=${encodeURIComponent(items.join(','))}` : ''}`),
+    essentialsAction: (body) => apiFetch('POST', '/api/stack/essentials', { ...body, async: true }),
     installStack: (components, opts = {}) => apiFetch('POST', '/api/stack/install', { components, ...opts }),
 
     // WebServer
@@ -88,6 +92,8 @@ export const API = {
     getDbDiagnostics: (refresh = false) => apiFetch('GET', `/api/db/diagnostics${refresh ? '?refresh=1' : ''}`),
     getDbSuggest:     () => apiFetch('GET', '/api/db/suggest'),
     dbMaintain:       (body) => apiFetch('POST', '/api/db/maintain', body),
+    getDbWatch:       () => apiFetch('GET', '/api/db/watch'),
+    setDbWatch:       (body) => apiFetch('POST', '/api/db/watch', body),
     applyDbTune:      (body) => apiFetch('POST', '/api/db/tune', body),
     setDbSlowlog:     (action, seconds) => apiFetch('POST', '/api/db/slowlog',
         action === 'on' ? { action, seconds } : { action }),
@@ -253,7 +259,7 @@ function ensureLiveConsole() {
  * تشغيل عملية طويلة في الخلفية وبث مخرجاتها لحظيًا داخل نافذة السجل التفاعلية (+ outputEl الاختياري).
  * يدعم التراجع التلقائي للرد المتزامن إذا لم يُرجع الخادم {async: true, job: {id}}.
  */
-export async function runLiveJob({ title, outputEl = null, fallbackText = t('تم التنفيذ بنجاح'), pollMs = 700, start: optStart } = {}, startFn = null) {
+export async function runLiveJob({ title, outputEl = null, fallbackText = t('تم التنفيذ بنجاح'), pollMs = 700, maxPollErrors = 12, start: optStart } = {}, startFn = null) {
     const starter = typeof startFn === 'function' ? startFn : optStart;
     if (typeof starter !== 'function') {
         throw new Error('runLiveJob requires a start function');
@@ -305,7 +311,7 @@ export async function runLiveJob({ title, outputEl = null, fallbackText = t('ت�
                 transientErrors = 0;
             } catch (pollErr) {
                 transientErrors += 1;
-                if (transientErrors > 12) {
+                if (transientErrors > maxPollErrors) {
                     throw pollErr;
                 }
                 await new Promise(r => setTimeout(r, pollMs));

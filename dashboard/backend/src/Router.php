@@ -103,6 +103,7 @@ class Router
         $this->addRoute('GET',  '/api/system/compat',       [$sys, 'compat']);
         $this->addRoute('POST', '/api/system/experimental', [$sys, 'setExperimental']);
         $this->addRoute('GET',  '/api/system/update',       [$sys, 'updateCheck']);
+        $this->addRoute('POST', '/api/system/update',       [$sys, 'updateAction']);
 
         // صفحة «الحالة والعمليات»: نظرة عامة + إعادة تشغيل الخدمات + أدوات تشخيص للقراءة فقط
         // (/api/system/status القديم يبقى لمن يستخدمه — الواجهة تستخدم overview)
@@ -114,6 +115,10 @@ class Router
         // Stack
         $stack = new StackController();
         $this->addRoute('POST', '/api/stack/install',  [$stack, 'install']);
+        $this->addRoute('GET',  '/api/stack/status',     [$stack, 'status']);
+        // إضافات Apache وPHP الأساسية (EasyApache 4): الناقص وسببه، ثم تثبيته أو التراجع
+        $this->addRoute('GET',  '/api/stack/essentials', [$stack, 'essentials']);
+        $this->addRoute('POST', '/api/stack/essentials', [$stack, 'essentialsAction']);
 
         // Web Server
         $php = new PhpController();
@@ -149,6 +154,8 @@ class Router
         $this->addRoute('POST', '/api/db/tune',          [$dbDiag, 'tune']);
         $this->addRoute('POST', '/api/db/slowlog',       [$dbDiag, 'slowlog']);
         $this->addRoute('POST', '/api/db/maintain',      [$dbDiag, 'maintain']);
+        $this->addRoute('GET',  '/api/db/watch',         [$dbDiag, 'watch']);
+        $this->addRoute('POST', '/api/db/watch',         [$dbDiag, 'setWatch']);
 
         // معالج «حسّن كل شيء»: فحص → خطة محفوظة 15 دقيقة → تنفيذ خطوة بمعرّفها فقط
         $opt = new OptimizeController();

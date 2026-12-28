@@ -7,6 +7,7 @@ engine/alert_sender.py
 الاستخدام:
   python3 alert_sender.py --cpu 2.5 --ram 7800 --queue 5
   python3 alert_sender.py --test            (إرسال تنبيه اختباري)
+  python3 alert_sender.py --notice "العنوان" "النص"   (رسالة جاهزة، من متابعة قاعدة البيانات)
 
 C3 FIX: هذا الملف كان مذكوراً في defaults.yaml (telegram_bot_token, telegram_chat_id)
          لكنه لم يكن موجوداً أبداً.
@@ -180,6 +181,7 @@ def main() -> None:
     parser.add_argument("--ram",   type=int,   default=0,   help="RAM used MB")
     parser.add_argument("--queue", type=int,   default=0,   help="PHP-FPM queue length")
     parser.add_argument("--test",  action="store_true",     help="إرسال تنبيه اختباري")
+    parser.add_argument("--notice", nargs=2, metavar=("TITLE", "TEXT"), help="إرسال رسالة جاهزة")
     args = parser.parse_args()
 
     # إعدادات التنبيه من DB (يُكتَب فيها عند install.sh أو من الـ dashboard)
@@ -201,6 +203,13 @@ def main() -> None:
     # لا قناة إرسال مُعدّة → لا فائدة من التحليل ولا تسجيل
     if not ((bot_token and chat_id) or email_addr):
         sys.exit(0)
+
+    if args.notice:
+        title, text = args.notice
+        tg_ok = send_telegram(f"<b>{html.escape(title)}</b>\n{html.escape(hostname)}\n\n{html.escape(text)}", bot_token, chat_id)
+        em_ok = send_email(f"[Raad] {title} — {hostname}", f"{hostname}\n\n{text}\n", email_addr)
+        print(json.dumps({"telegram": tg_ok, "email": em_ok}, ensure_ascii=False))
+        sys.exit(0 if tg_ok or em_ok else 1)
 
     # قراءة معلومات النظام لاستكمال التحليل
     try:

@@ -116,6 +116,9 @@ final class PhpDiagnostics
     private int $scanMs = 0;
     private float $started = 0.0;
 
+    /** @var array<string, string>|null */
+    private ?array $sapis = null;
+
     /**
      * @param array<string, mixed> $opts
      *   root            بادئة لكل المسارات المطلقة ('' في الإنتاج)
@@ -1027,6 +1030,102 @@ final class PhpDiagnostics
         return (int) $m[1] * $mult;
     }
 
+    /**
+     * معالج PHP الذي يفرضه نص `.htaccess` على ملفات .php، أو null إن لم يفرض شيئاً.
+     * السطر الأخير يغلب (كما في Apache). كتلة `<IfModule>` لوحدة غير mime/fcgid/actions تُتجاهل.
+     */
+    public static function htaccessPhpHandler(string $src): ?string
+    {
+        $found = null;
+        $skip  = [];     // لكل <IfModule> مفتوحة: هل نتجاهل ما بداخلها؟
+        $php   = [];     // لكل <Files>/<FilesMatch> مفتوحة: هل تخص .php؟
+        foreach (preg_split('/\r\n|\r|\n/', $src) ?: [] as $line) {
+            $line = trim($line);
+            if ($line === '' || $line[0] === '#') {
+                continue;
+            }
+            if (preg_match('/^<IfModule\s+"?([^">\s]+)/i', $line, $m)) {
+                $skip[] = !preg_match('/^(mime|fcgid|actions)_module$|^mod_(mime|fcgid|actions)\.c$/i', $m[1]);
+            } elseif (preg_match('/^<\/IfModule/i', $line)) {
+                array_pop($skip);
+            } elseif (preg_match('/^<Files(?:Match)?\s+(.+?)>?$/i', $line, $m)) {
+                $php[] = stripos($m[1], 'php') !== false && !str_contains($m[1], '/');
+            } elseif (preg_match('/^<\/Files/i', $line)) {
+                array_pop($php);
+            } elseif (in_array(true, $skip, true) || in_array(false, $php, true)) {
+                continue;
+            } elseif (preg_match('/^AddHandler\s+"?([^"\s]+)"?\s+(.+)$/i', $line, $m)) {
+                if (preg_match('/(?:^|\s)\.?php(?:\s|$)/i', $m[2])) {
+                    $found = $m[1];
+                }
+            } elseif ($php !== [] && preg_match('/^SetHandler\s+"?([^"\s]+)/i', $line, $m)) {
+                $found = $m[1];
+            }
+        }
+        return $found;
+    }
+
+    /** نوع تشغيل كل إصدار كما ضبطه cPanel (`ea-php83: fcgi`) @return array<string, string> */
+    private function serverSapis(): array
+    {
+        if ($this->sapis === null) {
+            $this->sapis = [];
+            foreach (self::parseYaml($this->readSmall('/etc/cpanel/ea4/php.conf', 65536) ?? '') as $k => $v) {
+                if (is_string($v) && preg_match('/^ea-php\d{2,3}$/', (string) $k)) {
+                    $this->sapis[(string) $k] = strtolower($v);
+                }
+            }
+        }
+        return $this->sapis;
+    }
+
+    /**
+     * موقع بقي على CGI والسيرفر على fcgid أو LSAPI: `.htaccess` فيه المعالج القديم
+     * `application/x-httpd-ea-phpNN`، وcPanel يوصله احتياطياً بـ `Action /cgi-sys/ea-phpNN`، فيعمل
+     * الموقع بلا خطأ لكن بعملية PHP جديدة لكل طلب، ولا يفيده OPcache. يحدث بعد نقل موقع أو تغيير
+     * نوع التشغيل. PHP-FPM يتجاوز `.htaccess`، فلا يُفحص موقع يعمل به.
+     *
+     * @return array{file: string, handler: string, version: string, server_sapi: string}|null
+     */
+    private function cgiFallback(string $docroot): ?array
+    {
+        if (!str_starts_with($docroot, '/') || str_contains($docroot, '..')) {
+            return null;
+        }
+        // المجلد الأعمق يغلب، ومجلد بلا معالج يرث من فوقه (دومين إضافي داخل public_html)
+        for ($dir = rtrim($docroot, '/'); substr_count($dir, '/') >= 2; $dir = dirname($dir)) {
+            $file = $dir . '/.htaccess';
+            $src  = $this->readSmall($file);
+            $h    = $src !== null ? self::htaccessPhpHandler($src) : null;
+            if ($h === null) {
+                continue;
+            }
+            if (!preg_match('#^application/x-httpd-(ea-php\d{2,3})$#', $h, $m)) {
+                return null;
+            }
+            $sapi = $this->serverSapis()[$m[1]] ?? '';
+            return in_array($sapi, ['fcgi', 'lsapi'], true)
+                ? ['file' => $file, 'handler' => $h, 'version' => $m[1], 'server_sapi' => $sapi] : null;
+        }
+        return null;
+    }
+
+    /**
+     * المواقع العاملة بـ CGI وحدها، بلا قياس ولا سجلات (`raad doctor`).
+     *
+     * @return array<int, array{domain: string, vhost: string, version: string, file: string}>
+     */
+    public function cgiSites(): array
+    {
+        $out = [];
+        foreach ($this->buildDomains($this->poolIndex(), $this->savedPoolIndex(), $this->systemDefaultPhp(), null) as $d) {
+            if ($d['cgi'] !== null) {
+                $out[] = ['domain' => $d['domain'], 'vhost' => $d['cgi']['vhost'], 'version' => $d['cgi']['version'], 'file' => $d['cgi']['file']];
+            }
+        }
+        return $out;
+    }
+
     private function systemDefaultPhp(): ?string
     {
         $raw = $this->readSmall('/etc/cpanel/ea4/php.conf', 65536);
@@ -1420,6 +1519,11 @@ final class PhpDiagnostics
         }
 
         [$isWp, $wpRoot] = $this->detectWordpress($m['docroot']);
+        $cgi = $pool === null ? $this->cgiFallback($m['docroot']) : null;
+        if ($cgi !== null) {
+            // cPanel يسمّي vhost الدومين الإضافي باسم الـ subdomain المقابل له
+            $cgi['vhost'] = $m['type'] === 'addon' && $m['parent'] !== '' ? $m['parent'] : $domain;
+        }
 
         // PHP-FPM مُعطَّل لهذا الدومين: ملف مجموعة محفوظ باسم .conf.save ولا مجموعة حيّة.
         // نميّزها صراحةً عن «لا مجموعة إطلاقاً» — الحالتان تبدوان أصفاراً وسببهما مختلف تماماً.
@@ -1455,6 +1559,7 @@ final class PhpDiagnostics
             // الحالة الرابعة الصريحة: مُعطَّل عن قصد، لا مفقود
             'fpm_disabled'       => $fpmSaved,
             'fpm_disabled_note'  => $fpmSaved ? Lang::t(self::FPM_SAVED_MSG) : null,
+            'cgi'                => $cgi,
             'fpm_saved_conf'     => $fpmSaved ? (string) $savedPools[0]['path'] : null,
             'slowlog'            => null,
             'requests'           => null,

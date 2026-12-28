@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Raad\Controllers;
 
 use Raad\Services\ChangeUndo;
+use Raad\Services\DbWatch;
+use Raad\Services\Paths;
 use Raad\Services\DB;
 use Raad\Models\MetricSample;
 
@@ -101,8 +103,9 @@ class MonitorController
         // clamp إلى [1, 200] — limit=-1 في SQLite يعني "بلا حد"
         $limit = max(1, min((int) ($request['limit'] ?? 50), 200));
 
-        $undo = new ChangeUndo();
-        return array_map(static function (array $row) use ($undo): array {
+        $undo  = new ChangeUndo();
+        $watch = DbWatch::load(Paths::installDir() . '/data');
+        return array_map(static function (array $row) use ($undo, $watch): array {
             $row['rolled_back'] = (bool) $row['rolled_back'];
             // الواجهة تُظهر زر التراجع فقط إن كان التراجع ممكناً فعلاً، وإلا فالسبب عند المرور على «—»
             $row['can_rollback'] = !$row['rolled_back']
@@ -111,6 +114,9 @@ class MonitorController
             if ($row['can_rollback'] && ($why = $undo->blockReason($row)) !== null) {
                 $row['can_rollback']  = false;
                 $row['rollback_note'] = $why;
+            }
+            if (!$row['rolled_back'] && ($row['applied_by'] ?? '') === 'auto_tuner' && DbWatch::ownsChange($watch, (int) $row['id'])) {
+                $row['can_rollback'] = true;
             }
             return $row;
         }, $this->db->getChangeLog($limit));

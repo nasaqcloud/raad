@@ -109,7 +109,14 @@ function initChart() {
 
     // Range buttons
     document.querySelectorAll('.range-btn').forEach(btn => {
-        btn.addEventListener('click', () => loadHistory(btn.dataset.range));
+        btn.addEventListener('click', () => {
+            document.querySelectorAll('.range-btn').forEach(b => {
+                b.classList.toggle('btn-primary', b === btn);
+                b.classList.toggle('btn-ghost', b !== btn);
+                b.setAttribute('aria-pressed', String(b === btn));
+            });
+            loadHistory(btn.dataset.range);
+        });
     });
 
     document.getElementById('refresh-log-btn').addEventListener('click', loadChangeLog);

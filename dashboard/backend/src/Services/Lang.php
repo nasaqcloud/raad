@@ -48,6 +48,12 @@ final class Lang
         return self::$current = isset(self::SUPPORTED[$lang]) ? $lang : self::DEFAULT;
     }
 
+    /** لغة هذه العملية وحدها، بلا حفظ — سطر الأوامر عربي كله مهما كانت لغة الواجهة */
+    public static function useOnly(string $lang): void
+    {
+        self::$current = isset(self::SUPPORTED[$lang]) ? $lang : self::DEFAULT;
+    }
+
     /** يحفظ اللغة (ذرّياً). يرمي إن كانت غير مدعومة. */
     public static function set(string $lang): void
     {

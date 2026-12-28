@@ -284,7 +284,9 @@ async function loadUpdate() {
     const box = document.getElementById('st-update');
     if (!box || !u || !u.update_available) return;
     box.innerHTML = `<div class="callout info st-update">${icon('download')}<div>
-        ${t('إصدار جديد من رعد متاح: {0} (المثبّت {1}). للتحديث نفّذ من SSH:', ltr(`v${u.latest}`), ltr(`v${u.current}`))}
+        ${t('إصدار جديد من رعد متاح: {0} (المثبّت {1}).', ltr(`v${u.latest}`), ltr(`v${u.current}`))}
+        <a href="#" class="btn btn-primary btn-sm" data-view="software">${t('فتح صفحة التحديث')}</a>
+        <div class="st-muted">${t('أو من SSH:')}</div>
         <pre class="st-update-cmd">${escapeHtml(u.command)}</pre></div></div>`;
 }
 

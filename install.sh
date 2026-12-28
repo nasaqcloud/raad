@@ -33,6 +33,20 @@ if [[ "${1:-}" == "--uninstall" ]]; then
     exec bash "${REPO_DIR}/uninstall.sh" "$@"
 fi
 
+# ── الإعداد الأول لقاعدة البيانات: --db-setup يطبّقه بلا سؤال، و--no-db-setup يتخطاه ──
+# ── وكذلك إضافات Apache وPHP الأساسية: --ea-setup و--no-ea-setup ──
+DB_SETUP=ask
+EA_SETUP=ask
+for a in "$@"; do
+    case "$a" in
+        --db-setup)    DB_SETUP=apply ;;
+        --no-db-setup) DB_SETUP=skip ;;
+        --ea-setup)    EA_SETUP=apply ;;
+        --no-ea-setup) EA_SETUP=skip ;;
+        *) log_warn "خيار غير معروف تُجوهل: $a (المتاح: --db-setup | --no-db-setup | --ea-setup | --no-ea-setup | --uninstall)" ;;
+    esac
+done
+
 # ── التحقق من وجود WHM ────────────────────────────────────────────────────
 if [[ ! -f "$REGISTER_APPCONFIG" ]]; then
     log_error "لم يُعثر على cPanel/WHM. هذه الإضافة تتطلب WHM."
@@ -77,7 +91,8 @@ log_info "نسخ الموديولات..."
 # تثبيت قائم يحملها (ترقية) لا يُمَس.
 HAD_BARQ=0
 [[ -d "${INSTALL_DIR}/modules/barq" ]] && HAD_BARQ=1
-cp -r "${REPO_DIR}/modules/"*    "${INSTALL_DIR}/modules/"
+# --remove-destination: ملف جديد بدل الكتابة فوق سكربت يعمل الآن (bash يقرأ السكربت أثناء تنفيذه)
+cp -r --remove-destination "${REPO_DIR}/modules/"* "${INSTALL_DIR}/modules/"
 if [[ $HAD_BARQ -eq 0 && "${RAAD_WITH_BARQ:-0}" != "1" ]]; then
     rm -rf "${INSTALL_DIR}/modules/barq"
 fi
@@ -99,8 +114,17 @@ cp -r "${REPO_DIR}/engine/"*     "${INSTALL_DIR}/engine/"
 cp -r "${REPO_DIR}/dashboard/"*  "${INSTALL_DIR}/dashboard/"
 cp    "${REPO_DIR}/config/"*     "${INSTALL_DIR}/config/"
 cp    "${REPO_DIR}/VERSION"      "${INSTALL_DIR}/VERSION"
+# نسخة تطوير: أعلى قسم في CHANGELOG أحدث من VERSION. التحديث من الموقع سيعيدها إلى المنشور
+# ويمحو ما فيها، فيرفضه self_update.sh بلا --force
+CHANGELOG_VER=$(sed -nE 's/^## \[([0-9]+\.[0-9]+\.[0-9]+)\].*/\1/p' "${REPO_DIR}/CHANGELOG.md" 2>/dev/null | head -1 || true)
+if [[ -n "$CHANGELOG_VER" && "$CHANGELOG_VER" != "$VERSION" ]]; then
+    echo "$CHANGELOG_VER" > "${INSTALL_DIR}/data/dev_build"
+    log_warn "نسخة تطوير (${CHANGELOG_VER} غير منشورة) — التحديث التلقائي متوقف عليها"
+else
+    rm -f "${INSTALL_DIR}/data/dev_build"
+fi
 # أداة سطر الأوامر (raad) وإضافة ووردبريس (تُنسخ إلى المواقع بـ raad wp install)
-cp    "${REPO_DIR}/bin/raad"     "${INSTALL_DIR}/bin/raad"
+cp --remove-destination "${REPO_DIR}/bin/raad" "${INSTALL_DIR}/bin/raad"   # «raad update» يعمل من هذا الملف نفسه
 chmod 755 "${INSTALL_DIR}/bin/raad"
 ln -sfn "${INSTALL_DIR}/bin/raad" /usr/local/bin/raad
 cp -r "${REPO_DIR}/wordpress/"*  "${INSTALL_DIR}/wordpress/"
@@ -114,6 +138,7 @@ cp    "${REPO_DIR}/lang/"*.json  "${INSTALL_DIR}/lang/"
 # واجهة WHM: ملف التصميم والخطوط المحلية — index.php يخدمها عبر ?raad_asset= (قائمة بيضاء)
 mkdir -p "${INSTALL_DIR}/assets/fonts"
 cp    "${REPO_DIR}/assets/raad-ui.css"        "${INSTALL_DIR}/assets/"
+cp -r "${REPO_DIR}/assets/vendor"             "${INSTALL_DIR}/assets/"
 cp    "${REPO_DIR}/assets/fonts/"*.woff2      "${INSTALL_DIR}/assets/fonts/"
 cp    "${REPO_DIR}/assets/fonts/"LICENSE-*    "${INSTALL_DIR}/assets/fonts/"
 chmod -R a+rX "${INSTALL_DIR}/assets"
@@ -134,10 +159,16 @@ chmod 640 "${INSTALL_DIR}/config/"*
 chmod +x "${INSTALL_DIR}/modules/cache_manager/configure_redis.sh"
 chmod +x "${INSTALL_DIR}/modules/cache_manager/configure_fastcgi_cache.sh"
 chmod +x "${INSTALL_DIR}/modules/db_tuner/db_tune.sh"
+chmod +x "${INSTALL_DIR}/modules/db_tuner/db_first_setup.sh"
+chmod +x "${INSTALL_DIR}/modules/db_tuner/db_sample.sh"
+chmod +x "${INSTALL_DIR}/modules/db_tuner/db_watch.sh"
+chmod +x "${INSTALL_DIR}/modules/cache_manager/wp_cron.sh"
 chmod +x "${INSTALL_DIR}/modules/security_hardener/configure_modsecurity.sh"
 chmod +x "${INSTALL_DIR}/modules/security_hardener/configure_fail2ban.sh"
 chmod +x "${INSTALL_DIR}/modules/security_hardener/apply_bot_protection.sh"
-chmod +x "${INSTALL_DIR}/modules/php_manager/install_extensions.sh"
+chmod +x "${INSTALL_DIR}/modules/php_manager/ea_essentials.sh"
+chmod +x "${INSTALL_DIR}/modules/maintenance/self_update.sh"
+rm -f "${INSTALL_DIR}/modules/php_manager/install_extensions.sh"   # استُبدل بـ ea_essentials.sh
 chmod +x "${INSTALL_DIR}/modules/webserver_composer/install_litespeed.sh"
 # برق (Barq) إضافة اختيارية: الحزمة العامة لا تحملها. إن وُجدت (تثبيت من المستودع
 # أو الإضافة نفسها): barq_ctl.sh تستدعيه اللوحة عبر CommandRunner، وbarq_apache.sh
@@ -279,7 +310,8 @@ if command -v python3 &>/dev/null; then
     LEARNING_LOOP="${INSTALL_DIR}/engine/learning_loop.py"
     if [[ -f "$LEARNING_LOOP" ]]; then
         CRON_JOB="0 * * * * /usr/bin/python3 ${LEARNING_LOOP} >> /var/log/raad-tuner.log 2>&1"
-        (crontab -l 2>/dev/null | grep -v "learning_loop"; echo "$CRON_JOB") | crontab -
+        # «|| true»: crontab فارغ يعيد grep رمز فشل فيوقف set -e المثبّت في منتصفه
+        ( { crontab -l 2>/dev/null | grep -v "learning_loop" || true; }; echo "$CRON_JOB" ) | crontab -
         log_info "Learning Loop cron مُجدوَل كل ساعة"
     else
         # حذف أي Cron قديم يشير لـ learning_loop إن وُجد
@@ -304,6 +336,14 @@ if [[ -f "$SEC_SCAN" ]]; then
     fi
 else
     (crontab -l 2>/dev/null | grep -v "security_scan_cron") | crontab - 2>/dev/null || true
+fi
+
+# ── المتابعة التلقائية لقاعدة البيانات (الافتراضي: تنبيه فقط) ─────────────────
+# كل ساعة: حراسة آخر تغيير طبّقه رعد. والفحص نفسه مرة يومياً في أهدأ ساعة (db_watch.php).
+if [[ -d /etc/cron.d ]]; then
+    echo "23 * * * * root ${INSTALL_DIR}/modules/db_tuner/db_watch.sh tick >> /var/log/raad-db-watch.log 2>&1" > /etc/cron.d/raad-db-watch
+    chmod 644 /etc/cron.d/raad-db-watch
+    log_info "متابعة قاعدة البيانات مُجدوَلة (تنبيه فقط ما لم تغيّرها: raad db watch)"
 fi
 
 # ── النمط الحالي عند أول تثبيت: Apache على 80 = apache_only (الواجهة كانت تعرض unknown) ──
@@ -408,12 +448,28 @@ if [[ -d "${INSTALL_DIR}/modules/barq" ]]; then
     log_warn "برق مثبَّت: تحديث رعد لا يحدّثه. لتصل إصلاحاته شغّل: raad barq install"
 fi
 
+# ── الإعداد الأول لقاعدة البيانات: يعرض القيم ويسأل. بلا طرفية وبلا --db-setup لا يتغير شيء ──
+case "$DB_SETUP" in
+    apply) "${INSTALL_DIR}/modules/db_tuner/db_first_setup.sh" apply \
+               || log_warn "لم يُطبَّق الإعداد الأول لقاعدة البيانات — راجعه بـ: raad db setup" ;;
+    ask)   "${INSTALL_DIR}/modules/db_tuner/db_first_setup.sh" installer \
+               || log_warn "تعذّر الإعداد الأول لقاعدة البيانات — راجعه لاحقًا بـ: raad db setup" ;;
+esac
+
+# ── إضافات Apache وPHP الأساسية: يعرض الناقص ويسأل. بلا طرفية وبلا --ea-setup لا يتغير شيء ──
+case "$EA_SETUP" in
+    apply) "${INSTALL_DIR}/modules/php_manager/ea_essentials.sh" apply \
+               || log_warn "لم تكتمل إضافات PHP الأساسية — راجعها بـ: raad php essentials" ;;
+    ask)   "${INSTALL_DIR}/modules/php_manager/ea_essentials.sh" installer \
+               || log_warn "تعذّر فحص إضافات PHP الأساسية — راجعها لاحقًا بـ: raad php essentials" ;;
+esac
+
 echo
 log_section "التثبيت اكتمل بنجاح"
 log_info "الإصدار: v${VERSION}"
 log_info "مسار التثبيت: ${INSTALL_DIR}"
 log_info "WHM Plugin: يظهر في WHM → Plugins → Raad"
 log_info "الوصول: من داخل WHM مباشرة — بلا منفذ منفصل وبلا تصريح IP (مثل إنجينترون)"
-log_info "سطر الأوامر: raad help  (raad status · raad purge · raad cache · raad migrate)"
+log_info "سطر الأوامر: raad help  (raad status · raad purge · raad cache · raad db · raad php · raad update · raad migrate)"
 log_info "الإزالة: bash ${INSTALL_DIR}/uninstall.sh  (أو --dry-run لعرض ما سيحدث فقط)"
 echo

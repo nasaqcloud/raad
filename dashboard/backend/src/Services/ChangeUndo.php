@@ -39,6 +39,10 @@ class ChangeUndo
                     Lang::t('هذا التغيير يشمل خدمة Redis وكلمة مرورها — اختر المستوى السابق من صفحة الكاش.'),
                 str_starts_with($module, 'barq_') =>
                     Lang::t('إعداد برق مرتبط بمحركه وبـ Apache — استخدم صفحة برق.'),
+                $module === 'ea_essentials' =>
+                    Lang::t('للتراجع استخدم زر «إزالة ما أضافه رعد» في صفحة البرامج.'),
+                $module === 'raad_self_update' =>
+                    Lang::t('للعودة استخدم زر «العودة للنسخة السابقة» في صفحة البرامج.'),
                 str_starts_with($module, 'install_') =>
                     Lang::t('تثبيت البرامج لا يُلغى باستعادة ملف.'),
                 default => null,

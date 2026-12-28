@@ -19,7 +19,8 @@ final class DbTuning
 
     /** نوع المفتاح: size (بايت مع K/M/G) · int · num (عشري) · enum · path */
     public const KEYS = [
-        'innodb_buffer_pool_size'        => ['type' => 'size', 'min' => 33554432,  'max' => 68719476736, 'dynamic' => false],
+        'innodb_buffer_pool_size'        => ['type' => 'size', 'min' => 33554432,  'max' => 68719476736, 'dynamic' => false,
+                                             'live_since' => ['mariadb' => [10, 2], 'mysql' => [5, 7]]],
         'key_buffer_size'                => ['type' => 'size', 'min' => 0,         'max' => 17179869184, 'dynamic' => true],
         'max_connections'                => ['type' => 'int',  'min' => 10,        'max' => 10000,       'dynamic' => true],
         'tmp_table_size'                 => ['type' => 'size', 'min' => 1048576,   'max' => 4294967296,  'dynamic' => true],
@@ -27,7 +28,8 @@ final class DbTuning
         'slow_query_log'                 => ['type' => 'enum', 'values' => ['ON', 'OFF'],                'dynamic' => true],
         'long_query_time'                => ['type' => 'num',  'min' => 0.0,       'max' => 3600.0,      'dynamic' => true],
         'slow_query_log_file'            => ['type' => 'path',                                            'dynamic' => true],
-        'innodb_log_file_size'           => ['type' => 'size', 'min' => 4194304,   'max' => 17179869184, 'dynamic' => false],
+        'innodb_log_file_size'           => ['type' => 'size', 'min' => 4194304,   'max' => 17179869184, 'dynamic' => false,
+                                             'live_since' => ['mariadb' => [10, 9]]],
         'innodb_flush_log_at_trx_commit' => ['type' => 'enum', 'values' => ['0', '1', '2'],              'dynamic' => true],
         'query_cache_size'               => ['type' => 'size', 'min' => 0,         'max' => 1073741824,  'dynamic' => true],
         'query_cache_type'               => ['type' => 'enum', 'values' => ['ON', 'OFF', 'DEMAND'],      'dynamic' => false],
@@ -206,17 +208,43 @@ final class DbTuning
     }
 
     /**
+     * هل يُطبَّق المفتاح بلا إعادة تشغيل على هذا الخادم؟ حجم الـ buffer pool وسجل InnoDB صارا حيّين
+     * في إصدارات أحدث (live_since). إصدار مجهول ← الأحوط: يحتاج إعادة تشغيل.
+     * هذا للعرض والتخطيط فقط؛ db_tune.sh يسأل الخادم نفسه عند التطبيق.
+     *
+     * @param array<string, mixed> $server
+     */
+    public static function isDynamic(string $key, array $server = []): bool
+    {
+        $rule = self::KEYS[$key];
+        if ($rule['dynamic']) {
+            return true;
+        }
+        $since = $rule['live_since'][$server['fork'] ?? ''] ?? null;
+        $major = $server['version_major'] ?? null;
+        $minor = $server['version_minor'] ?? null;
+        return $since !== null && is_int($major) && is_int($minor) && [$major, $minor] >= $since;
+    }
+
+    /** @param array<string, mixed> $diag @return array<string, mixed> */
+    private static function server(array $diag): array
+    {
+        return is_array($diag['server'] ?? null) ? $diag['server'] : [];
+    }
+
+    /**
      * فصل الحيّ عن الثابت: أيهما يُطبَّق بـ SET GLOBAL وأيهما يحتاج إعادة تشغيل.
      *
      * @param array<string, string> $settings
+     * @param array<string, mixed> $server قسم server من التشخيص (النوع والإصدار)
      * @return array{dynamic: string[], static: string[]}
      */
-    public static function split(array $settings): array
+    public static function split(array $settings, array $server = []): array
     {
         $dyn = [];
         $sta = [];
         foreach (array_keys($settings) as $k) {
-            if (self::KEYS[$k]['dynamic']) {
+            if (self::isDynamic($k, $server)) {
                 $dyn[] = $k;
             } else {
                 $sta[] = $k;
@@ -242,7 +270,7 @@ final class DbTuning
                 'source'  => (string) ($s['source'] ?? 'default'),
                 'file'    => is_string($s['file'] ?? null) ? $s['file'] : null,
                 'pending' => ($s['pending'] ?? false) === true,
-                'dynamic' => self::KEYS[$k]['dynamic'],
+                'dynamic' => self::isDynamic($k, self::server($diag)),
             ];
         }
         return $out;
@@ -287,8 +315,13 @@ final class DbTuning
                     ? ($why[$k]['title'] ?? Lang::t('مقترح من التوصيات'))
                     : Lang::t('لا تغيير — لا قياس يبرّره'),
                 'from'    => $why[$k] ?? null,
-                'dynamic' => self::KEYS[$k]['dynamic'],
+                'dynamic' => self::isDynamic($k, self::server($diag)),
             ];
+        }
+        $limits = self::KEYS;
+        foreach (array_keys($limits) as $k) {
+            unset($limits[$k]['live_since']);
+            $limits[$k]['dynamic'] = self::isDynamic($k, self::server($diag));
         }
         $apply = [];
         foreach ($suggested as $k => $s) {
@@ -300,14 +333,14 @@ final class DbTuning
             'current'   => $cur,
             'suggested' => $suggested,
             'apply'     => $apply,
-            'split'     => self::split($apply),
+            'split'     => self::split($apply, self::server($diag)),
             'risk'      => self::risk($diag, $apply),
-            'limits'    => self::KEYS,
+            'limits'    => $limits,
             'budget'    => is_array($diag['budget'] ?? null) ? $diag['budget'] : [],
         ];
     }
 
-    private static function sameValue(string $key, string $a, string $b): bool
+    public static function sameValue(string $key, string $a, string $b): bool
     {
         if (self::KEYS[$key]['type'] === 'size') {
             return DbDiagnostics::parseBytes($a) === DbDiagnostics::parseBytes($b);
@@ -358,14 +391,15 @@ final class DbTuning
         $newMysql   = $newGlobal + $newConn;
 
         $others = (float) ($b['php_worst_mb'] ?? 0) + (float) ($b['apache_rss_mb'] ?? 0)
-                + (float) ($b['nginx_rss_mb'] ?? 0) + (float) ($b['os_reserve_mb'] ?? DbDiagnostics::OS_RESERVE_MB);
+                + (float) ($b['nginx_rss_mb'] ?? 0) + (float) ($b['other_rss_mb'] ?? 0) + (float) ($b['os_reserve_mb'] ?? DbDiagnostics::OS_RESERVE_MB);
         $committed = $others + $newMysql;
         $limit     = self::RAM_LIMIT_SHARE * $memTotal;
-        $ok        = $memTotal <= 0 || $committed <= $limit;
+        // تغيير لا يزيد ذاكرة MariaDB ليس خطراً ولو كان السيرفر مثقلاً أصلاً (خفض key_buffer مثلاً)
+        $ok        = $memTotal <= 0 || $committed <= $limit || $newMysql <= $globalMb + $maxConn * $perConn + 0.05;
 
         $msgs = [];
         if (!$ok) {
-            $msgs[] = Lang::t('الذاكرة الملتزمة بعد التغيير {0} MB من {1} MB (MariaDB {2} MB = مخازن عامة {3} + أسوأ حالة {4} اتصالاً {5} · PHP-FPM {6} · Apache {7} · nginx {8} · نظام {9}) — أكثر من 85% ({10} MB). خطر نفاد الذاكرة وقتل عمليات PHP أو MariaDB نفسه.', round($committed), round($memTotal), round($newMysql), round($newGlobal), $newMaxConn, round($newConn), round((float) ($b['php_worst_mb'] ?? 0)), round((float) ($b['apache_rss_mb'] ?? 0)), round((float) ($b['nginx_rss_mb'] ?? 0)), round((float) ($b['os_reserve_mb'] ?? 0)), round($limit));
+            $msgs[] = Lang::t('الذاكرة الملتزمة بعد التغيير {0} MB من {1} MB (MariaDB {2} MB = مخازن عامة {3} + أسوأ حالة {4} اتصالاً {5} · PHP {6} · Apache {7} · nginx {8} · خدمات أخرى {9} · نظام {10}) — أكثر من 85% ({11} MB). خطر نفاد الذاكرة وقتل عمليات PHP أو MariaDB نفسه.', round($committed), round($memTotal), round($newMysql), round($newGlobal), $newMaxConn, round($newConn), round((float) ($b['php_worst_mb'] ?? 0)), round((float) ($b['apache_rss_mb'] ?? 0)), round((float) ($b['nginx_rss_mb'] ?? 0)), round((float) ($b['other_rss_mb'] ?? 0)), round((float) ($b['os_reserve_mb'] ?? 0)), round($limit));
         }
         return [
             'mem_total_mb'      => round($memTotal, 1),
