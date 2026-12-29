@@ -1814,6 +1814,8 @@ section "22) نظام التصميم — رموز بوضعين، خطوط محل
 CSS=assets/raad-ui.css
 check "assets/raad-ui.css: وضع فاتح وداكن بنفس الرموز" \
     'grep -q "#raad-root\[data-theme=\"dark\"\]" "$CSS" && grep -q "\-\-bg-card:" "$CSS" && grep -q "\-\-text-muted:" "$CSS"'
+check "تنسيق WHM العام لـ pre وcode مُلغى: السجلات نص فاتح على خلفية داكنة" \
+    'grep -E "^:where\(#raad-root, \.raad-console\) pre \{" "$CSS" | grep "color: var(--code-text)" | grep -q "background: var(--code-bg)" && grep -E "^\.raad-console-log \{" "$CSS" | grep -q "background: none"'
 check "الخطوط محلية (woff2 + رخص OFL) ولا Google Fonts في الواجهة" \
     'ls assets/fonts/*.woff2 >/dev/null && ls assets/fonts/LICENSE-* >/dev/null && ! grep -q "fonts.googleapis" whm-plugin/index.php'
 check "مسار raad_asset بقائمة بيضاء صارمة (لا ../ ولا امتدادات أخرى) وnosniff" \

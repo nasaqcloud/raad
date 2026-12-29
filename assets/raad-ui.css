@@ -121,6 +121,10 @@
 #raad-root button, #raad-root input, #raad-root select, #raad-root textarea { font-family: inherit; }
 #raad-root a { color: var(--accent-light); }
 #raad-root code, #raad-root pre, #raad-root kbd { font-family: var(--font-mono); font-size: .92em; }
+/* تنسيق WHM العام يعطي pre خلفية فاتحة ونصًا داكنًا، وcode نصًا ورديًا. نلغيهما هنا مرة واحدة،
+   وبـ :where كي يبقى لأي صنف (.st-output وغيره) أن يغيّر ما يشاء. */
+:where(#raad-root, .raad-console) pre { margin: 0; padding: 0; color: var(--code-text); background: var(--code-bg); border: 0; border-radius: 0; }
+:where(#raad-root) code { color: inherit; }
 #raad-root h1, #raad-root h2, #raad-root h3, #raad-root h4 { color: var(--text-primary); }
 #raad-root :focus-visible { outline: none; box-shadow: var(--focus-ring); }
 
@@ -375,7 +379,7 @@
 .raad-console-actions button:hover { background: rgba(255, 255, 255, .12); }
 .raad-console-body { max-height: 280px; overflow-y: auto; padding: 12px 14px; background: var(--code-bg); }
 .raad-console.minimized .raad-console-body { display: none; }
-.raad-console-log { margin: 0; font-family: var(--font-mono); font-size: 12px; line-height: 1.6; color: var(--code-text); white-space: pre-wrap; word-break: break-word; direction: ltr; text-align: left; }
+.raad-console-log { margin: 0; padding: 0; background: none; border: 0; font-family: var(--font-mono); font-size: 12px; line-height: 1.6; color: var(--code-text); white-space: pre-wrap; word-break: break-word; direction: ltr; text-align: left; }
 
 /* ═══ حركة ══════════════════════════════════════════════════════════════ */
 @keyframes spin    { to { transform: rotate(360deg); } }
